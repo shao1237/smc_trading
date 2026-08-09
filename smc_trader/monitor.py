@@ -473,7 +473,17 @@ class LiveMonitor:
                 pos['pnl_stage1'] = pos.get('pnl_stage1', 0.0) + net_pnl
                 pos['remaining_lots'] = pos.get('lots', 2) - req_lots
             else:
-                self.active_position = None
+                if 'pending_new_order' in pos:
+                    new_ord = pos.pop('pending_new_order')
+                    self.active_position = None
+                    logger.info(f"🚀 [接力開倉] 停損平倉結算完成，送出等待中的 {new_ord['direction']} 新倉")
+                    self._place_simulated_2stage_order(
+                        new_ord['direction'], new_ord['entry_price'], new_ord['sl_price'],
+                        new_ord['tp1_price'], signal_level=new_ord['signal_level'],
+                        lots=new_ord['lots'], sl2_price=new_ord.get('sl2_price')
+                    )
+                else:
+                    self.active_position = None
             
         elif stage_type == 'TP1':
             pos['stage'] = 2
@@ -519,14 +529,29 @@ class LiveMonitor:
             
             if stage_type == 'REVERSE' and 'pending_reverse_order' in pos:
                 rev = pos.pop('pending_reverse_order')
-                if pos in self.closing_positions:
-                    self.closing_positions.remove(pos)
+                if 'pending_new_order' in pos:
+                    # [FIX] 邊界情況：反手平倉還在等成交回報時，又冒出第三個訊號被排進
+                    # pending_new_order。反手優先執行，這筆排隊單目前沒有地方接手，
+                    # 至少要留下明確記錄，不要讓它悄悄消失、事後完全查不出發生過什麼事。
+                    dropped = pos.pop('pending_new_order')
+                    logger.warning(f"⚠️ 反手平倉完成，但同時有一筆排隊中的訊號（{dropped['direction']} @ {dropped['entry_price']}）因為反手優先執行而被捨棄，未進場。")
                 self.active_position = None
                 logger.info(f"🔄 [反手開倉] 平倉結算完成，送出 {rev['direction']} 1 口新倉")
+                # TODO: 真實環境若平倉確認延遲，建議在此用最新價格(current_price)再檢查一次是否跳空超過 300 點
                 self._place_simulated_2stage_order(
                     rev['direction'], rev['entry_price'], rev['sl_price'],
                     rev['tp1_price'], signal_level=2,
                     lots=1, sl2_price=rev.get('sl2_price')
+                )
+            elif stage_type == 'FINAL' and 'pending_new_order' in pos:
+                new_ord = pos.pop('pending_new_order')
+                self.active_position = None
+                logger.info(f"🚀 [接力開倉] 最終平倉結算完成，送出等待中的 {new_ord['direction']} 新倉")
+                # TODO: 真實環境若平倉確認延遲，建議在此用最新價格(current_price)再檢查一次是否跳空超過 300 點
+                self._place_simulated_2stage_order(
+                    new_ord['direction'], new_ord['entry_price'], new_ord['sl_price'],
+                    new_ord['tp1_price'], signal_level=new_ord['signal_level'],
+                    lots=new_ord['lots'], sl2_price=new_ord.get('sl2_price')
                 )
             elif stage_type == 'FINAL' or (stage_type == 'REVERSE' and 'pending_reverse_order' not in pos):
                 self.active_position = None
@@ -852,21 +877,48 @@ class LiveMonitor:
             pure_signal_text += f"💡 {dir_label}：{e_int} | SL：{sl_int}  | TP：{tp_int}"
         send_telegram_notification(pure_signal_text, chat_id=TELEGRAM_SIGNAL_CHAT_ID)
 
-        if pos is None:
+        is_closing = False
+        if pos and 'pending_close' in pos:
+            if pos['pending_close']['stage_type'] in ['SL', 'FINAL', 'REVERSE']:
+                is_closing = True
+
+        if pos is None or is_closing:
             # 保護機制：若現價距離掛單價太遠（例如跳空造成），為避免 Shioaji 模擬交易所 bug（會直接以市價異常成交），略過下單
-            # 此為舊版限價進場的保護，既然改為市價進場，此保護機制可暫時保留以防極端跳空，但可放寬
             if abs(price - entry_price) > 300:
                 skip_msg = f"⏸️ [極端跳空過濾] 現價 {p_int} 距離理論邊界過遠（>300點），略過本次下單。"
                 logger.info(skip_msg)
                 send_telegram_notification(skip_msg, chat_id=TELEGRAM_SETTLEMENT_CHAT_ID)
                 return
                 
-            # 目前無持倉，正常開新倉 (已在上面發送純訊號，真實成交戰報將交由 callback 處理)
-            self._place_simulated_2stage_order(direction, entry_price, sl_price, tp1_price, signal_level=signal_level, lots=2, sl2_price=sl2_price)
+            if is_closing:
+                # 舊單正在平倉中，為了避免 Race Condition，把新單放入等待列
+                pos['pending_new_order'] = {
+                    'direction': direction,
+                    'entry_price': entry_price,
+                    'sl_price': sl_price,
+                    'tp1_price': tp1_price,
+                    'signal_level': signal_level,
+                    'sl2_price': sl2_price,
+                    'lots': 2
+                }
+                logger.info(f"🔄 [排隊進場] 舊倉正在平倉中，已將 {signal_level}★ {direction} 新訊號加入等待列，待平倉完成後自動進場。")
+            else:
+                # 目前無持倉，正常開新倉
+                self._place_simulated_2stage_order(direction, entry_price, sl_price, tp1_price, signal_level=signal_level, lots=2, sl2_price=sl2_price)
             return
 
         # 已有持倉：唯一允許覆蓋的組合是「目前持倉為 1★ 開倉、且本次新訊號為 2★」
         if pos.get('signal_level') == 1 and signal_level == 2:
+            # [FIX] is_closing 只涵蓋「即將變成空手」的全額平倉；TP1/SL1 這種部分平倉
+            # 還在等成交回報時，若這裡放行加碼/反手，會跟正在處理中的部分平倉單搶
+            # 同一份 pos['lots'] 去改——平倉單當初送出的口數是照舊的 lots 算的，
+            # 加碼在它成交前把 lots 改掉，回報回來時 remaining_lots 的算法就會對不上。
+            # 這裡不排隊（部分平倉不會讓部位變空手，沒有「排隊等接力」的需要），
+            # 單純略過這次覆蓋，等這筆部分平倉的回報處理完、pending_close 清空後，
+            # 下一次訊號自然就能正常走加碼/反手。
+            if 'pending_close' in pos:
+                logger.info(f"⏸️ 持倉正在部分平倉中（{pos['pending_close']['stage_type']}，等待成交回報），偵測到 {signal_level}★ 新訊號但略過覆蓋，避免跟正在處理的部分平倉單口數對不上。")
+                return
             if direction == pos['direction']:
                 self._add_on_position(direction, signal_tg_name, entry_price, sl_price, tp1_price, dt_str, sl2_price)
             else:
