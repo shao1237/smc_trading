@@ -907,8 +907,8 @@ class LiveMonitor:
                 self._place_simulated_2stage_order(direction, entry_price, sl_price, tp1_price, signal_level=signal_level, lots=2, sl2_price=sl2_price)
             return
 
-        # 已有持倉：唯一允許覆蓋的組合是「目前持倉為 1★ 開倉、且本次新訊號為 2★」
-        if pos.get('signal_level') == 1 and signal_level == 2:
+        # 已有持倉：允許 2★ 以上之強訊號強制覆蓋（同向加碼，反向結算後新開）
+        if signal_level >= 2:
             # [FIX] is_closing 只涵蓋「即將變成空手」的全額平倉；TP1/SL1 這種部分平倉
             # 還在等成交回報時，若這裡放行加碼/反手，會跟正在處理中的部分平倉單搶
             # 同一份 pos['lots'] 去改——平倉單當初送出的口數是照舊的 lots 算的，
