@@ -47,7 +47,16 @@ class LiveMonitor:
     SMC+SNR 台指期即時監控器。
     動態接收 (或模擬) 報價，合建成 1M 與 5M K 線，並即時識別 SMC 指標與信號。
     """
-    def __init__(self, mode: str = "mock", api_key: str = "", secret_key: str = ""):
+    def __init__(self, mode: str = "mock", api_key: str = "", secret_key: str = "",
+                 time_filter: bool = False, entry_mode: str = 'limit', sl_mode: str = 'single',
+                 tp_mode: str = 'two_stage', isq_mode: bool = False, add_on_mode: bool = True):
+        self.time_filter = time_filter
+        self.entry_mode = entry_mode
+        self.sl_mode = sl_mode
+        self.tp_mode = tp_mode
+        self.isq_mode = isq_mode
+        self.add_on_mode = add_on_mode
+        
         self.mode = mode
         self.api_key = api_key
         self.secret_key = secret_key
@@ -71,6 +80,7 @@ class LiveMonitor:
 
         # 當前模擬/實盤持倉追蹤 (二階段停利與保本管理)
         self.active_position: Optional[Dict[str, Any]] = None
+        self.mock_pending_order: Optional[Dict[str, Any]] = None
 
         # 最近一次收到 tick 的時間，供健康檢查（多久沒收到報價）使用
         self.last_tick_time: Optional[datetime.datetime] = None
@@ -593,6 +603,15 @@ class LiveMonitor:
         if dt.tzinfo is not None:
             dt = dt.replace(tzinfo=None)
 
+        # 處理輕量級的 mock 限價單撮合
+        if self.mode == "mock" and getattr(self, 'mock_pending_order', None) is not None:
+            o = self.mock_pending_order
+            if (o['direction'] == 'LONG' and price <= o['entry_price']) or \
+               (o['direction'] == 'SHORT' and price >= o['entry_price']):
+                self.active_position = o
+                self.mock_pending_order = None
+                logger.info(f"✅ [Mock Limit] 限價單已觸發成交: {o['direction']} @ {o['entry_price']}")
+
         # 供主迴圈健康檢查使用：只要有進到這裡就代表確實收到報價
         self.last_tick_time = datetime.datetime.now()
 
@@ -1051,7 +1070,7 @@ class LiveMonitor:
         logger.info(f"🤖 [Shioaji 模擬下單觸發] 自動發起 {lots} 口小台 {direction} 委託 | 限價: {e_int}, SL: {sl_int}, TP1: {tp_int}")
         
         # 設定即時持倉追蹤 (二階段停利)
-        self.active_position = {
+        pos_data = {
             'direction': direction,
             'entry_price': entry_price,
             'sl': sl_price,
@@ -1062,6 +1081,12 @@ class LiveMonitor:
             'signal_level': signal_level,
             'lots': lots
         }
+        
+        if self.mode == "mock" and getattr(self, 'entry_mode', 'market') == 'limit':
+            self.mock_pending_order = pos_data
+            logger.info(f"⏸️ [Mock Limit] 限價單已加入模擬掛單佇列: {direction} @ {entry_price}")
+        else:
+            self.active_position = pos_data
         
         # [FIX] 原判斷式為 `hasattr(self, 'api') and ... and self.contract is None`：
         # self.api / self.contract 從未在別處被賦值，hasattr 永遠是 False，
@@ -1179,11 +1204,25 @@ class LiveMonitor:
                 logger.error(f"❌ [Shioaji 平倉單下單失敗]: {str(e)}")
         else:
             # 模擬模式 (無真實 API)：直接模擬成交回報
-            if pos['direction'] == 'LONG':
-                # 多單平倉 (賣出) 取買價 (此處以當前收盤價模擬)
-                sim_price = pos.get('tp1') if stage_type == 'TP1' else pos.get('sl') if stage_type in ['SL', 'SL1'] else pos.get('sl2', pos['entry_price']) if 'SL2' in reason else pos['entry_price']
+            sim_price = pos['entry_price']
+            
+            if stage_type in ['SL', 'SL1'] or 'SL' in reason:
+                # 停損觸發：優先找 sl2，若無則用 sl
+                sim_price = pos.get('sl2', pos.get('sl', pos['entry_price'])) if 'SL2' in reason else pos.get('sl', pos['entry_price'])
+            elif stage_type == 'TP1' or 'TP1' in reason:
+                # 二階停利第一階段
+                sim_price = pos.get('tp1', pos['entry_price'])
+            elif '單一停利' in reason or '目標' in reason or 'TP' in reason:
+                # 單一停利或最終目標
+                sim_price = pos.get('tp2', pos.get('tp1', pos['entry_price']))
             else:
-                sim_price = pos.get('tp1') if stage_type == 'TP1' else pos.get('sl') if stage_type in ['SL', 'SL1'] else pos.get('sl2', pos['entry_price']) if 'SL2' in reason else pos['entry_price']
+                # 反向訊號提早平倉、強制平倉等，用當前 K 線收盤價或現價
+                if self.current_bar_1m is not None:
+                    sim_price = self.current_bar_1m['close']
+                    
+            # 容錯處理：如果有設定但卻是 NaN，則抓市價
+            if pd.isna(sim_price) and self.current_bar_1m is not None:
+                sim_price = self.current_bar_1m['close']
             
             # 使用當前時間模擬成交，或者因為沒有最新 K 線價格，簡單傳入 0 讓 _process_settlement_deal 使用上次理論價格...
             # 其實最好的方法是直接傳遞一個假的 msg 到 _on_order_callback
@@ -1201,61 +1240,69 @@ class LiveMonitor:
         if pos is None:
             return
 
-        # 若已送出平倉委託且等待回報中，避免重複觸發
         if 'pending_close' in pos:
             return
 
         price = last_bar['close']
         high = last_bar['high']
         low = last_bar['low']
-        
         total_lots = pos.get('lots', 2)
-        
-        # Stage 1: 尚未到達 TP1 (持有 100% 部位)
+
+        # Stage 1: 尚未到達 TP1
         if pos['stage'] == 1:
             if not pos.get('sl1_hit', False):
                 is_sl_hit = (low <= pos['sl']) if pos['direction'] == 'LONG' else (high >= pos['sl'])
                 if is_sl_hit:
-                    if pos.get('sl2') and not np.isnan(pos['sl2']):
-                        # 有 SL2，執行分批停損 (SL1)
+                    if self.sl_mode == 'two_stage' and pos.get('sl2') and not np.isnan(pos['sl2']):
                         close_lots = math.ceil(total_lots / 2)
-                        pos['sl1_hit'] = True
-                        self._send_close_order(close_lots, 'SL1', "🛑 觸及 SL1 停損價 (分批停損)")
+                        if close_lots >= total_lots:
+                            self._send_close_order(total_lots, 'SL', "🛑 觸及 SL 停損價 (部位不足，全數停損)")
+                        else:
+                            pos['sl1_hit'] = True
+                            self._send_close_order(close_lots, 'SL1', "🛑 觸及 SL1 停損價 (分批停損)")
                         return
                     else:
-                        # 沒有 SL2，全數停損
                         self._send_close_order(total_lots, 'SL', "🛑 觸及 SL 停損價")
                         return
             else:
-                # 已經觸發過 SL1，檢查是否觸發 SL2 (最終停損)
-                if pos.get('sl2') and not np.isnan(pos['sl2']):
+                if self.sl_mode == 'two_stage' and pos.get('sl2') and not np.isnan(pos['sl2']):
                     is_sl2_hit = (low <= pos['sl2']) if pos['direction'] == 'LONG' else (high >= pos['sl2'])
                     if is_sl2_hit:
                         remain_lots = pos.get('remaining_lots', total_lots - math.ceil(total_lots / 2))
-                        self._send_close_order(remain_lots, 'FINAL', "🛑 觸及 SL2 停損價 (最終停損)")
+                        if remain_lots > 0:
+                            self._send_close_order(remain_lots, 'FINAL', "🛑 觸及 SL2 停損價 (最終停損)")
                         return
 
-            # 不論是否觸發過 SL1，只要仍在 stage 1，就可以檢查 TP1
-            is_tp1_hit = (high >= pos['tp1']) if pos['direction'] == 'LONG' else (low <= pos['tp1'])
-            if is_tp1_hit:
-                # 若已觸發過 SL1，這裡就直接平掉剩餘部位 (以 FINAL 結算)
-                if pos.get('sl1_hit', False):
-                    remain_lots = pos.get('remaining_lots', total_lots - math.ceil(total_lots / 2))
-                    self._send_close_order(remain_lots, 'FINAL', "🎯 觸及 TP1 目標 (剩餘部位全平)")
-                    return
-                else:
-                    close_lots = math.ceil(total_lots / 2)   # 鎖利優先：平掉「一半以上」
-                    remain_lots = total_lots - close_lots
-                    stage = 'FINAL' if remain_lots <= 0 else 'TP1'
-                    reason = f"🎯 到達 TP1 第一目標 (3.0x RR)" + ("，全部出場" if remain_lots <= 0 else "，部分停利")
-                    self._send_close_order(close_lots, stage, reason)
+            # Check TP
+            if self.tp_mode == 'two_stage':
+                is_tp1_hit = (high >= pos['tp1']) if pos['direction'] == 'LONG' else (low <= pos['tp1'])
+                if is_tp1_hit:
+                    if pos.get('sl1_hit', False):
+                        remain_lots = pos.get('remaining_lots', total_lots - math.ceil(total_lots / 2))
+                        if remain_lots > 0:
+                            self._send_close_order(remain_lots, 'FINAL', "🎯 觸及 TP1 目標 (剩餘部位全平)")
+                        return
+                    else:
+                        close_lots = math.ceil(total_lots / 2)
+                        remain_lots = total_lots - close_lots
+                        stage = 'FINAL' if remain_lots <= 0 else 'TP1'
+                        reason = f"🎯 到達 TP1 第一目標 (分批停利)" if remain_lots > 0 else f"🎯 到達 TP1 (全平)"
+                        self._send_close_order(close_lots, stage, reason)
+                        return
+            else:
+                # Single TP (using tp2 if available, else tp1 for backwards compatibility)
+                tp_target = pos.get('tp2', pos['tp1'])
+                if pd.isna(tp_target): tp_target = pos['tp1']
+                is_tp_hit = (high >= tp_target) if pos['direction'] == 'LONG' else (low <= tp_target)
+                if is_tp_hit:
+                    remain_lots = pos.get('remaining_lots', total_lots)
+                    self._send_close_order(remain_lots, 'FINAL', "🎯 觸及單一停利目標 (全平)")
                     return
 
-        # Stage 2: 已於 TP1 平掉一部分且保本 (持有 pos['remaining_lots'] 口)
-        elif pos['stage'] == 2:
+        # Stage 2: 已於 TP1 平掉一部分且保本
+        elif pos['stage'] == 2 and self.tp_mode == 'two_stage':
             closed = False
             reason = ""
-            
             is_volatile = last_bar.get('is_volatile', True)
             
             if pos['direction'] == 'LONG':
@@ -1263,7 +1310,7 @@ class LiveMonitor:
                     reason, closed = "🛑 觸及進場保本價", True
                 elif (last_bar['mss_bearish'] or last_bar['sweep_high']) and is_volatile:
                     reason, closed = "🚨 檢測到反向空頭 SMC 訊號", True
-            else: # SHORT
+            else:
                 if high >= pos['sl']:
                     reason, closed = "🛑 觸及進場保本價", True
                 elif (last_bar['mss_bullish'] or last_bar['sweep_low']) and is_volatile:
@@ -1272,3 +1319,4 @@ class LiveMonitor:
             if closed:
                 remain_lots = pos.get('remaining_lots', total_lots - math.ceil(total_lots / 2))
                 self._send_close_order(remain_lots, 'FINAL', reason)
+

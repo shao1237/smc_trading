@@ -77,7 +77,16 @@ def get_logger(name: str = "smc_monitor") -> logging.Logger:
     logger.propagate = False
 
     today = datetime.datetime.now().strftime("%Y%m%d")
+
+    # [ADD] 若設定 SMC_LOG_MODE 環境變數，則將 mode 附加到 log 檔名。
+    # 如此可以讓不同模式 (mock / shioaji) 的監控寫到不同檔案，
+    # 避免同時執行時內容交錯錯亂：
+    #   SMC_LOG_MODE=shioaji -> logs/monitor_20260810_shioaji.log
+    #   (未設定)            -> logs/monitor_20260810.log   (向後相容)
+    _mode_suffix = os.environ.get("SMC_LOG_MODE", "").strip()
     log_file = LOG_DIR / f"monitor_{today}.log"
+    if _mode_suffix:
+        log_file = LOG_DIR / f"monitor_{today}_{_mode_suffix}.log"
 
     # --- 檔案 handler (純文字，含完整資訊) ---
     file_fmt = AnsiStripFormatter(

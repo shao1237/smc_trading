@@ -155,11 +155,16 @@ def main():
         )
         print("高階統計檢定完成，並已生成檢定分佈圖表。")
 
+    # 從 trades 重建 equity_curve
+    equity_curve = [{'ts': df_1m_processed['ts'].iloc[0], 'equity': INITIAL_CAPITAL, 'balance': INITIAL_CAPITAL}]
+    for t in trades:
+        equity_curve.append({'ts': t['exit_time'], 'equity': t['balance_after'], 'balance': t['balance_after']})
+
     # 計算指標
-    metrics = reporter.calculate_metrics(trades, backtester.equity_curve, INITIAL_CAPITAL)
+    metrics = reporter.calculate_metrics(trades, equity_curve, INITIAL_CAPITAL)
     
     # 繪製曲線圖
-    equity_img_path = reporter.plot_equity_curve(backtester.equity_curve, filename="equity_curve.png")
+    equity_img_path = reporter.plot_equity_curve(equity_curve, filename="equity_curve.png")
     
     # 生成 HTML
     report_html_path = reporter.generate_html_report(
