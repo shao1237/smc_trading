@@ -21,13 +21,12 @@ class Backtester:
                  default_rr: float = DEFAULT_RR,
                  max_pending_bars: int = MAX_PENDING_BARS,
                  max_sl_points: float = MAX_SL_POINTS,
-                 # --- 策略組合參數 (預設為 74萬/49%勝率 黃金組合) ---
-                 time_filter: bool = False,       # True=只限 09-11, False=全時段
-                 entry_mode: str = 'limit',       # 'limit' 限價回踩, 'market' 市價追價
-                 sl_mode: str = 'single',         # 'single' 單一停損, 'two_stage' 二階停損
-                 tp_mode: str = 'two_stage',      # 'single' 單一 4.8R, 'two_stage' 二階保本+純1M反轉
-                 isq_mode: bool = False,          # True=13:30強平, False=允許留倉
-                 add_on_mode: bool = True):       # True=允許 1星轉2星加碼, False=完全禁止
+                 time_filter: bool = False,
+                 entry_mode: str = 'limit',
+                 sl_mode: str = 'single',
+                 tp_mode: str = 'two_stage',
+                 isq_mode: bool = False,
+                 add_on_mode: bool = True):
                  
         self.initial_capital = initial_capital
         self.point_value = point_value
@@ -44,24 +43,20 @@ class Backtester:
         self.isq_mode = isq_mode
         self.add_on_mode = add_on_mode
         
-        # 解析當沖平倉時間
         start_h, start_m = map(int, INTRADAY_EXIT_START.split(':'))
         end_h, end_m = map(int, INTRADAY_EXIT_END.split(':'))
-        self.isq_start = datetime.time(start_h, start_m)
-        self.isq_end = datetime.time(end_h, end_m)
+        self.isq_start_min = start_h * 60 + start_m
+        self.isq_end_min = end_h * 60 + end_m
         
         self.reset()
 
     def reset(self):
-        """重置回測狀態"""
         self.balance = self.initial_capital
-        self.equity_curve: List[Dict[str, Any]] = []
         self.trades: List[Dict[str, Any]] = []
-        
         self.pending_orders: List[Dict[str, Any]] = []
         self.positions: List[Dict[str, Any]] = []
 
-    def _close_qty(self, pos: Dict[str, Any], price: float, qty: float, reason: str, ts: datetime.datetime):
+    def _close_qty(self, pos: Dict[str, Any], price: float, qty: float, reason: str, ts: Any):
         if qty <= 0: return
         dir_m = 1 if pos['direction'] == 'LONG' else -1
         pts = (price - pos['entry_price']) * dir_m - 2.0 * self.slippage
@@ -76,16 +71,15 @@ class Backtester:
             'exit_price': price,
             'exit_type': reason,
             'qty': qty,
+            'net_points': pts,
             'pnl': pnl,
             'balance_after': self.balance,
             'rr_achieved': abs(pts / (pos['entry_price'] - pos['sl1'])) if pos.get('sl1') and (pos['entry_price'] - pos['sl1']) != 0 else 0
         })
         pos['qty'] -= qty
 
-    def _check_single_position_exit(self, pos: Dict[str, Any], bar: Dict[str, Any]) -> bool:
-        low, high, ts = bar['low'], bar['high'], bar['ts']
+    def _check_single_position_exit(self, pos: Dict[str, Any], low: float, high: float, ts: Any) -> bool:
         closed_all = False
-        
         if pos['direction'] == 'LONG':
             if self.sl_mode == 'two_stage' and pos['stage_sl'] == 1 and low <= pos['sl1']:
                 self._close_qty(pos, pos['sl1'], pos['qty'] / 2.0, 'SL1', ts)
@@ -126,24 +120,12 @@ class Backtester:
                 if self.tp_mode == 'single' and low <= pos['tp2']:
                     self._close_qty(pos, pos['tp2'], pos['qty'], 'TP_Full', ts)
                     closed_all = True
-                    
         return closed_all
 
-    def _process_runner_and_reverse(self, bar: Dict[str, Any]):
-        is_1m_bearish = bar['mss_bearish'] or bar['sweep_high']
-        is_1m_bullish = bar['mss_bullish'] or bar['sweep_low']
-        
-        is_bearish_entry = (bar['trend_5m'] == "BEARISH") and (bar['mss_bearish'] or bar['cisd_bearish'] or bar['sweep_high'])
-        is_bullish_entry = (bar['trend_5m'] == "BULLISH") and (bar['mss_bullish'] or bar['cisd_bullish'] or bar['sweep_low'])
-        
-        ts = bar['ts']
-        close = bar['close']
-        
+    def _process_runner_and_reverse(self, close: float, ts: Any, is_1m_bearish: bool, is_1m_bullish: bool, is_bearish_entry: bool, is_bullish_entry: bool):
         surviving_positions = []
         for pos in self.positions:
             closed = False
-            
-            # Runner 敏銳逃脫 (純 1M 訊號)
             if self.tp_mode == 'two_stage' and pos['stage_tp'] == 2:
                 if pos['direction'] == 'LONG' and is_1m_bearish:
                     self._close_qty(pos, close, pos['qty'], 'Runner_Rev', ts)
@@ -152,7 +134,6 @@ class Backtester:
                     self._close_qty(pos, close, pos['qty'], 'Runner_Rev', ts)
                     closed = True
                     
-            # 完整反向訊號強制平倉 (5M+1M)
             if not closed:
                 if pos['direction'] == 'LONG' and is_bearish_entry:
                     self._close_qty(pos, close, pos['qty'], 'Reverse', ts)
@@ -171,35 +152,26 @@ class Backtester:
         if is_bullish_entry:
             self.pending_orders = [o for o in self.pending_orders if o['direction'] != 'SHORT']
 
-    def _fill_pending_orders(self, bar: Dict[str, Any]):
-        low, high, ts = bar['low'], bar['high'], bar['ts']
-        
+    def _fill_pending_orders(self, low: float, high: float, opn: float, ts: Any):
         surviving_orders = []
         for o in self.pending_orders:
             filled = False
             fill_price = 0.0
             
-            # 悲觀撮合：考慮開盤跳空越過限價的狀況
             if o['direction'] == 'LONG' and low <= o['limit_p']:
-                fill_price = min(o['limit_p'], bar['open'])
+                fill_price = min(o['limit_p'], opn)
                 filled = True
             elif o['direction'] == 'SHORT' and high >= o['limit_p']:
-                fill_price = max(o['limit_p'], bar['open'])
+                fill_price = max(o['limit_p'], opn)
                 filled = True
                 
             if filled:
                 pos = {
-                    'direction': o['direction'],
-                    'qty': o['qty'],
-                    'entry_price': fill_price,
-                    'sl1': o['sl1'], 'sl2': o['sl2'],
-                    'tp1': o['tp1'], 'tp2': o['tp2'],
-                    'stage_sl': 1, 'stage_tp': 1,
-                    'signal_level': o['signal_level'],
-                    'entry_time': ts
+                    'direction': o['direction'], 'qty': o['qty'], 'entry_price': fill_price,
+                    'sl1': o['sl1'], 'sl2': o['sl2'], 'tp1': o['tp1'], 'tp2': o['tp2'],
+                    'stage_sl': 1, 'stage_tp': 1, 'signal_level': o['signal_level'], 'entry_time': ts
                 }
-                # 【關鍵修復】: 同根 K 線內成交後，立刻檢查是否在同根 K 線內也被停損 (悲觀判定)
-                closed_all = self._check_single_position_exit(pos, bar)
+                closed_all = self._check_single_position_exit(pos, low, high, ts)
                 if not closed_all and pos['qty'] > 0:
                     self.positions.append(pos)
             else:
@@ -211,74 +183,93 @@ class Backtester:
     def run(self, df_1m: pd.DataFrame) -> Tuple[List[Dict[str, Any]], pd.DataFrame]:
         self.reset()
         
-        df = df_1m.copy()
-        df['equity'] = self.initial_capital
-        n = len(df)
-        bars = df.to_dict('records')
-        
-        for i in range(n - 1):
-            bar = bars[i]
-            next_bar = bars[i+1]
-            ts = bar['ts']
-            close = bar['close']
-            bar_time = ts.time()
+        n = len(df_1m)
+        if n == 0:
+            return [], df_1m
             
-            # 1. 更新資產曲線
-            current_equity = self.balance
-            for pos in self.positions:
-                pos_dir = 1 if pos['direction'] == 'LONG' else -1
-                current_equity += (close - pos['entry_price']) * pos_dir * self.point_value
-            self.equity_curve.append({'ts': ts, 'equity': current_equity, 'balance': self.balance})
-            df.at[i, 'equity'] = current_equity
+        close_arr = df_1m['close'].values
+        open_arr = df_1m['open'].values
+        high_arr = df_1m['high'].values
+        low_arr = df_1m['low'].values
+        
+        ts_series = pd.to_datetime(df_1m['ts'])
+        ts_arr = ts_series.values
+        min_arr = (ts_series.dt.hour * 60 + ts_series.dt.minute).values
+        
+        mss_bullish = df_1m['mss_bullish'].fillna(False).values
+        mss_bearish = df_1m['mss_bearish'].fillna(False).values
+        cisd_bullish = df_1m['cisd_bullish'].fillna(False).values
+        cisd_bearish = df_1m['cisd_bearish'].fillna(False).values
+        sweep_low = df_1m['sweep_low'].fillna(False).values
+        sweep_high = df_1m['sweep_high'].fillna(False).values
+        trend_5m = df_1m['trend_5m'].values
+        
+        is_volatile_arr = df_1m['is_volatile'].fillna(True).values if 'is_volatile' in df_1m.columns else np.ones(n, dtype=bool)
+        
+        is_1m_bearish_arr = mss_bearish | cisd_bearish | sweep_high
+        is_1m_bullish_arr = mss_bullish | cisd_bullish | sweep_low
+        is_bearish_entry_arr = (trend_5m == "BEARISH") & (mss_bearish | cisd_bearish | sweep_high)
+        is_bullish_entry_arr = (trend_5m == "BULLISH") & (mss_bullish | cisd_bullish | sweep_low)
+        
+        b_ob_low = df_1m.get('bullish_ob_low', pd.Series([np.nan]*n)).values
+        b_ob_high = df_1m.get('bullish_ob_high', pd.Series([np.nan]*n)).values
+        leg_low_1m = df_1m.get('leg_low_1m', pd.Series([np.nan]*n)).values
+        conf_sl_1m = df_1m.get('confirmed_sl_1m', pd.Series([np.nan]*n)).values
+        
+        br_ob_high = df_1m.get('bearish_ob_high', pd.Series([np.nan]*n)).values
+        br_ob_low = df_1m.get('bearish_ob_low', pd.Series([np.nan]*n)).values
+        leg_high_1m = df_1m.get('leg_high_1m', pd.Series([np.nan]*n)).values
+        conf_sh_1m = df_1m.get('confirmed_sh_1m', pd.Series([np.nan]*n)).values
 
-            # 2. 更新掛單壽命
+        for i in range(n - 1):
+            ts = ts_arr[i]
+            bar_minute = min_arr[i]
+            close = close_arr[i]
+            high = high_arr[i]
+            low = low_arr[i]
+            opn = open_arr[i]
+            
             for o in self.pending_orders:
                 o['bars_pending'] += 1
 
-            # 3. 當沖強平機制 (ISQ)
-            if self.isq_mode and self.isq_start <= bar_time <= self.isq_end:
+            if self.isq_mode and self.isq_start_min <= bar_minute <= self.isq_end_min:
                 self.pending_orders.clear()
                 for pos in list(self.positions):
                     self._close_qty(pos, close, pos['qty'], "ISQ", ts)
                 self.positions.clear()
                 continue
                 
-            # 4. 檢查既有部位停損停利
             surviving_positions = []
             for pos in self.positions:
-                closed_all = self._check_single_position_exit(pos, bar)
+                closed_all = self._check_single_position_exit(pos, low, high, ts)
                 if not closed_all and pos['qty'] > 0:
                     surviving_positions.append(pos)
             self.positions = surviving_positions
             
-            # 5. 檢查 Runner 逃脫與反轉
-            self._process_runner_and_reverse(bar)
+            self._process_runner_and_reverse(
+                close, ts, is_1m_bearish_arr[i], is_1m_bullish_arr[i], 
+                is_bearish_entry_arr[i], is_bullish_entry_arr[i]
+            )
             
-            # 6. 掛單撮合 (內建同根 K 線停損檢查)
-            self._fill_pending_orders(bar)
+            self._fill_pending_orders(low, high, opn, ts)
             
-            # 7. 尋找新訊號與掛單
             if self.time_filter and not (datetime.time(9, 0) <= bar_time <= datetime.time(11, 0)):
                 continue
-            if 'is_volatile' in bar and not bar['is_volatile']:
+            if not is_volatile_arr[i]:
                 continue
                 
-            is_bearish_entry = (bar['trend_5m'] == "BEARISH") and (bar['mss_bearish'] or bar['cisd_bearish'] or bar['sweep_high'])
-            is_bullish_entry = (bar['trend_5m'] == "BULLISH") and (bar['mss_bullish'] or bar['cisd_bullish'] or bar['sweep_low'])
-            
             trigger_dir = None
             trigger_lvl = 0
-            if is_bullish_entry:
+            if is_bullish_entry_arr[i]:
                 trigger_dir = 'LONG'
-                trigger_lvl = 2 if (bar['mss_bullish'] or bar['cisd_bullish']) else 1
-            elif is_bearish_entry:
+                trigger_lvl = 2 if (mss_bullish[i] or cisd_bullish[i]) else 1
+            elif is_bearish_entry_arr[i]:
                 trigger_dir = 'SHORT'
-                trigger_lvl = 2 if (bar['mss_bearish'] or bar['cisd_bearish']) else 1
+                trigger_lvl = 2 if (mss_bearish[i] or cisd_bearish[i]) else 1
                 
             if not trigger_dir:
                 continue
                 
-            # 加碼資格判定 (嚴格 1星轉2星)
             can_enter = False
             is_addon = False
             if len(self.positions) == 0 and len(self.pending_orders) == 0:
@@ -292,15 +283,20 @@ class Backtester:
             if not can_enter:
                 continue
                 
-            # 參數計算
             qty = 2.0
             entry_p, sl1, sl2, tp1, tp2 = 0.0, 0.0, 0.0, 0.0, 0.0
+            next_open = open_arr[i+1]
             
             if trigger_dir == 'LONG':
-                sl1_base = bar['bullish_ob_low'] if pd.notna(bar['bullish_ob_low']) else (bar['confirmed_sl_1m'] if pd.notna(bar['confirmed_sl_1m']) else close - 15.0)
-                sl2_base = bar['leg_low_1m'] if pd.notna(bar['leg_low_1m']) else sl1_base
-                limit_p = bar['bullish_ob_high'] if pd.notna(bar.get('bullish_ob_high', np.nan)) else close
-                entry_p = next_bar['open'] if self.entry_mode == 'market' else limit_p
+                v_ob_low = b_ob_low[i]
+                v_conf_sl = conf_sl_1m[i]
+                v_leg_low = leg_low_1m[i]
+                v_ob_high = b_ob_high[i]
+                
+                sl1_base = v_ob_low if not np.isnan(v_ob_low) else (v_conf_sl if not np.isnan(v_conf_sl) else close - 15.0)
+                sl2_base = v_leg_low if not np.isnan(v_leg_low) else sl1_base
+                limit_p = v_ob_high if not np.isnan(v_ob_high) else close
+                entry_p = next_open if self.entry_mode == 'market' else limit_p
                 
                 dist1 = max(20.0, min(self.max_sl_points, entry_p - sl1_base))
                 dist2 = max(20.0, min(self.max_sl_points, entry_p - sl2_base))
@@ -312,10 +308,15 @@ class Backtester:
                 tp2 = entry_p + dist1 * self.default_rr
                 
             else: # SHORT
-                sl1_base = bar['bearish_ob_high'] if pd.notna(bar['bearish_ob_high']) else (bar['confirmed_sh_1m'] if pd.notna(bar['confirmed_sh_1m']) else close + 15.0)
-                sl2_base = bar['leg_high_1m'] if pd.notna(bar['leg_high_1m']) else sl1_base
-                limit_p = bar['bearish_ob_low'] if pd.notna(bar.get('bearish_ob_low', np.nan)) else close
-                entry_p = next_bar['open'] if self.entry_mode == 'market' else limit_p
+                v_ob_high = br_ob_high[i]
+                v_conf_sh = conf_sh_1m[i]
+                v_leg_high = leg_high_1m[i]
+                v_ob_low = br_ob_low[i]
+                
+                sl1_base = v_ob_high if not np.isnan(v_ob_high) else (v_conf_sh if not np.isnan(v_conf_sh) else close + 15.0)
+                sl2_base = v_leg_high if not np.isnan(v_leg_high) else sl1_base
+                limit_p = v_ob_low if not np.isnan(v_ob_low) else close
+                entry_p = next_open if self.entry_mode == 'market' else limit_p
                 
                 dist1 = max(20.0, min(self.max_sl_points, sl1_base - entry_p))
                 dist2 = max(20.0, min(self.max_sl_points, sl2_base - entry_p))
@@ -326,9 +327,7 @@ class Backtester:
                 tp1 = entry_p - dist1 * 2.0
                 tp2 = entry_p - dist1 * self.default_rr
 
-            # 建倉執行
             if is_addon:
-                # 實盤中加碼 1 口並覆蓋新 SL/TP
                 qty = 1.0
                 existing = self.positions[0] if len(self.positions) > 0 else self.pending_orders[0]
                 existing['sl1'] = sl1
@@ -339,7 +338,7 @@ class Backtester:
                 
             if self.entry_mode == 'market':
                 self.positions.append({
-                    'direction': trigger_dir, 'qty': qty, 'entry_price': next_bar['open'],
+                    'direction': trigger_dir, 'qty': qty, 'entry_price': next_open,
                     'sl1': sl1, 'sl2': sl2, 'tp1': tp1, 'tp2': tp2,
                     'stage_sl': 1, 'stage_tp': 1, 'signal_level': trigger_lvl, 'entry_time': ts
                 })
@@ -350,5 +349,4 @@ class Backtester:
                     'bars_pending': 0, 'signal_level': trigger_lvl
                 })
 
-        df.at[n-1, 'equity'] = self.balance
-        return self.trades, df
+        return self.trades, df_1m
