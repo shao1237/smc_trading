@@ -572,6 +572,8 @@ class LiveMonitor:
         logger.info(f"{C_YELLOW}開始接收模擬報價，按下 Ctrl+C 結束監控。{C_RESET}")
         logger.info("=" * 70)
         
+        last_price = self.history_1m[-1]['close'] if self.history_1m else 20000.0
+        
         try:
             while True:
                 # 模擬 Tick 更新 (每 2 秒一次)

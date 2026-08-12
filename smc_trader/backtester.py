@@ -1,3 +1,4 @@
+import math
 import pandas as pd
 import numpy as np
 import datetime
@@ -21,12 +22,16 @@ class Backtester:
                  default_rr: float = DEFAULT_RR,
                  max_pending_bars: int = MAX_PENDING_BARS,
                  max_sl_points: float = MAX_SL_POINTS,
+                 # --- 策略組合參數 --- 
                  time_filter: bool = False,
                  entry_mode: str = 'limit',
                  sl_mode: str = 'single',
                  tp_mode: str = 'two_stage',
                  isq_mode: bool = False,
-                 add_on_mode: bool = True):
+                 add_on_mode: bool = True,
+                 # --- 方案 A/B 比較用參數 ---
+                 max_sl2_points: float = None,  # [方案A] SL2 獨立封頂距離。
+                 addon_independent_legs: bool = False):  # [方案B] True＝加碼開一條獨立倉位
                  
         self.initial_capital = initial_capital
         self.point_value = point_value
@@ -42,6 +47,8 @@ class Backtester:
         self.tp_mode = tp_mode
         self.isq_mode = isq_mode
         self.add_on_mode = add_on_mode
+        self.max_sl2_points = max_sl2_points if max_sl2_points is not None else max_sl_points
+        self.addon_independent_legs = addon_independent_legs
         
         start_h, start_m = map(int, INTRADAY_EXIT_START.split(':'))
         end_h, end_m = map(int, INTRADAY_EXIT_END.split(':'))
@@ -82,7 +89,7 @@ class Backtester:
         closed_all = False
         if pos['direction'] == 'LONG':
             if self.sl_mode == 'two_stage' and pos['stage_sl'] == 1 and low <= pos['sl1']:
-                self._close_qty(pos, pos['sl1'], pos['qty'] / 2.0, 'SL1', ts)
+                self._close_qty(pos, pos['sl1'], math.ceil(pos['qty'] / 2.0), 'SL1', ts)
                 pos['stage_sl'] = 2
                 
             sl_final = pos['sl2'] if self.sl_mode == 'two_stage' else pos['sl1']
@@ -92,7 +99,7 @@ class Backtester:
                 
             if not closed_all:
                 if self.tp_mode == 'two_stage' and pos['stage_tp'] == 1 and high >= pos['tp1']:
-                    self._close_qty(pos, pos['tp1'], pos['qty'] / 2.0, 'TP1', ts)
+                    self._close_qty(pos, pos['tp1'], math.ceil(pos['qty'] / 2.0), 'TP1', ts)
                     pos['stage_tp'] = 2
                     pos['sl1'] = pos['entry_price']
                     pos['sl2'] = pos['entry_price']
@@ -102,7 +109,7 @@ class Backtester:
                     closed_all = True
         else: # SHORT
             if self.sl_mode == 'two_stage' and pos['stage_sl'] == 1 and high >= pos['sl1']:
-                self._close_qty(pos, pos['sl1'], pos['qty'] / 2.0, 'SL1', ts)
+                self._close_qty(pos, pos['sl1'], math.ceil(pos['qty'] / 2.0), 'SL1', ts)
                 pos['stage_sl'] = 2
                 
             sl_final = pos['sl2'] if self.sl_mode == 'two_stage' else pos['sl1']
@@ -112,7 +119,7 @@ class Backtester:
                 
             if not closed_all:
                 if self.tp_mode == 'two_stage' and pos['stage_tp'] == 1 and low <= pos['tp1']:
-                    self._close_qty(pos, pos['tp1'], pos['qty'] / 2.0, 'TP1', ts)
+                    self._close_qty(pos, pos['tp1'], math.ceil(pos['qty'] / 2.0), 'TP1', ts)
                     pos['stage_tp'] = 2
                     pos['sl1'] = pos['entry_price']
                     pos['sl2'] = pos['entry_price']
@@ -167,10 +174,16 @@ class Backtester:
                 
             if filled:
                 pos = {
-                    'direction': o['direction'], 'qty': o['qty'], 'entry_price': fill_price,
-                    'sl1': o['sl1'], 'sl2': o['sl2'], 'tp1': o['tp1'], 'tp2': o['tp2'],
-                    'stage_sl': 1, 'stage_tp': 1, 'signal_level': o['signal_level'], 'entry_time': ts
+                    'direction': o['direction'],
+                    'qty': o['qty'],
+                    'entry_price': fill_price,
+                    'sl1': o['sl1'], 'sl2': o['sl2'],
+                    'tp1': o['tp1'], 'tp2': o['tp2'],
+                    'stage_sl': 1, 'stage_tp': 1,
+                    'signal_level': o['signal_level'],
+                    'entry_time': ts
                 }
+                # 【關鍵修復】: 同根 K 線內成交後，立刻檢查是否在同根 K 線內也被停損 (悲觀判定)
                 closed_all = self._check_single_position_exit(pos, low, high, ts)
                 if not closed_all and pos['qty'] > 0:
                     self.positions.append(pos)
@@ -229,9 +242,12 @@ class Backtester:
             low = low_arr[i]
             opn = open_arr[i]
             
+             # 1. 更新資產曲線移至主程式
+            # 2. 更新掛單壽命
             for o in self.pending_orders:
                 o['bars_pending'] += 1
 
+            # 3. 當沖強平機制 (ISQ)
             if self.isq_mode and self.isq_start_min <= bar_minute <= self.isq_end_min:
                 self.pending_orders.clear()
                 for pos in list(self.positions):
@@ -239,6 +255,7 @@ class Backtester:
                 self.positions.clear()
                 continue
                 
+            # 4. 檢查既有部位停損停利
             surviving_positions = []
             for pos in self.positions:
                 closed_all = self._check_single_position_exit(pos, low, high, ts)
@@ -246,14 +263,17 @@ class Backtester:
                     surviving_positions.append(pos)
             self.positions = surviving_positions
             
+            # 5. 檢查 Runner 逃脫與反轉
             self._process_runner_and_reverse(
                 close, ts, is_1m_bearish_arr[i], is_1m_bullish_arr[i], 
                 is_bearish_entry_arr[i], is_bullish_entry_arr[i]
             )
             
+            # 6. 掛單撮合 (內建同根 K 線停損檢查)
             self._fill_pending_orders(low, high, opn, ts)
             
-            if self.time_filter and not (datetime.time(9, 0) <= bar_time <= datetime.time(11, 0)):
+            # 7. 尋找新訊號與掛單
+            if self.time_filter and not (9 * 60 <= bar_minute <= 11 * 60):
                 continue
             if not is_volatile_arr[i]:
                 continue
@@ -270,6 +290,7 @@ class Backtester:
             if not trigger_dir:
                 continue
                 
+            # 加碼資格判定
             can_enter = False
             is_addon = False
             if len(self.positions) == 0 and len(self.pending_orders) == 0:
@@ -283,6 +304,7 @@ class Backtester:
             if not can_enter:
                 continue
                 
+            # 參數計算
             qty = 2.0
             entry_p, sl1, sl2, tp1, tp2 = 0.0, 0.0, 0.0, 0.0, 0.0
             next_open = open_arr[i+1]
@@ -299,7 +321,7 @@ class Backtester:
                 entry_p = next_open if self.entry_mode == 'market' else limit_p
                 
                 dist1 = max(20.0, min(self.max_sl_points, entry_p - sl1_base))
-                dist2 = max(20.0, min(self.max_sl_points, entry_p - sl2_base))
+                dist2 = max(20.0, min(self.max_sl2_points, entry_p - sl2_base))
                 sl1 = entry_p - dist1
                 sl2 = min(sl1, entry_p - dist2)
                 if self.sl_mode == 'single': sl2 = sl1
@@ -319,7 +341,7 @@ class Backtester:
                 entry_p = next_open if self.entry_mode == 'market' else limit_p
                 
                 dist1 = max(20.0, min(self.max_sl_points, sl1_base - entry_p))
-                dist2 = max(20.0, min(self.max_sl_points, sl2_base - entry_p))
+                dist2 = max(20.0, min(self.max_sl2_points, sl2_base - entry_p))
                 sl1 = entry_p + dist1
                 sl2 = max(sl1, entry_p + dist2)
                 if self.sl_mode == 'single': sl2 = sl1
@@ -329,12 +351,17 @@ class Backtester:
 
             if is_addon:
                 qty = 1.0
-                existing = self.positions[0] if len(self.positions) > 0 else self.pending_orders[0]
-                existing['sl1'] = sl1
-                existing['sl2'] = sl2
-                existing['tp1'] = tp1
-                existing['tp2'] = tp2
-                existing['signal_level'] = 2
+                if not self.addon_independent_legs:
+                    # [現行行為 / 方案A沿用] 加碼覆蓋整個部位的 SL1/SL2/TP1/TP2
+                    existing = self.positions[0] if len(self.positions) > 0 else self.pending_orders[0]
+                    existing['sl1'] = sl1
+                    existing['sl2'] = sl2
+                    existing['tp1'] = tp1
+                    existing['tp2'] = tp2
+                    existing['signal_level'] = 2
+                # [方案B] addon_independent_legs=True 時不覆蓋 existing，
+                # 讓下面的建倉流程對這次加碼產生一筆獨立的 position/pending_order
+                # （qty=1，自己的 entry/SL/TP），原始口數完全不受影響。
                 
             if self.entry_mode == 'market':
                 self.positions.append({
