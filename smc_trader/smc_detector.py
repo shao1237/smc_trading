@@ -131,6 +131,7 @@ class SMCDetector:
 
         confirmed_sh_arr = np.full(len(df_5m), np.nan)
         confirmed_sl_arr = np.full(len(df_5m), np.nan)
+        active_break_level_arr = np.full(len(df_5m), np.nan)
         trend_arr = []
 
         for i in range(len(df_5m)):
@@ -189,9 +190,11 @@ class SMCDetector:
                     consumed_sl = np.nan  # [NEW]
 
             trend_arr.append(current_trend)
+            active_break_level_arr[i] = active_break_level
 
         df_5m['confirmed_swing_high'] = confirmed_sh_arr
         df_5m['confirmed_swing_low'] = confirmed_sl_arr
+        df_5m['active_break_level'] = active_break_level_arr
         df_5m['trend_5m'] = trend_arr
 
         return df_5m
@@ -209,7 +212,7 @@ class SMCDetector:
         # 我們先對 5M 資料建立以「結束時間」為 Key 的對照表
         # 通常 Resample 得到的 5M 時間戳如 09:00:00，其代表 [09:00, 09:04] 這段期間
         # 該 5M K 線在 09:05:00 之後的 1M K 線才能被正式存取其狀態
-        df_5m_lookup = df_5m_processed[['ts', 'trend_5m']].copy()
+        df_5m_lookup = df_5m_processed[['ts', 'trend_5m', 'confirmed_swing_high', 'confirmed_swing_low', 'active_break_level']].copy()
         # 動態計算 5M K 線的實際跨度，自適應 Mock 模式 (50秒) 與真實模式 (5分鐘)
         if len(df_5m_lookup) >= 2:
             time_diff = df_5m_lookup['ts'].diff().median()
@@ -234,11 +237,12 @@ class SMCDetector:
         # 已處理過的資料重新切片、再次呼叫本函式），先移除舊欄位，
         # 避免 merge_asof 因兩邊都有 trend_5m 而產生 trend_5m_x / trend_5m_y，
         # 造成後面 df_1m['trend_5m'] 找不到欄位。確保本函式可重複呼叫。
-        if 'trend_5m' in df_1m.columns:
-            df_1m = df_1m.drop(columns=['trend_5m'])
+        for col in ['trend_5m', 'confirmed_swing_high', 'confirmed_swing_low', 'active_break_level']:
+            if col in df_1m.columns:
+                df_1m = df_1m.drop(columns=[col])
         df_1m = pd.merge_asof(
             df_1m,
-            df_5m_lookup[['close_1m_ts', 'trend_5m']],
+            df_5m_lookup[['close_1m_ts', 'trend_5m', 'confirmed_swing_high', 'confirmed_swing_low', 'active_break_level']],
             left_on='ts',
             right_on='close_1m_ts',
             direction='backward'

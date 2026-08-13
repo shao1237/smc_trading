@@ -794,8 +794,14 @@ class LiveMonitor:
             if is_volatile:
                 if is_bullish_signal and not is_trend_aligned_bull:
                     logger.info(f"       🚫 [訊號過濾] 5M大趨勢未對齊 (trend_5m={trend_5m})，多頭訊號略過")
+                    sh_val = last_bar.get('confirmed_swing_high', 'N/A')
+                    br_val = last_bar.get('active_break_level', 'N/A')
+                    logger.info(f"       💡 5M 轉多臨界點 (需突破前高): {sh_val} | 轉 None (漲破起跌頸線): {br_val}")
                 elif is_bearish_signal and not is_trend_aligned_bear:
                     logger.info(f"       🚫 [訊號過濾] 5M大趨勢未對齊 (trend_5m={trend_5m})，空頭訊號略過")
+                    sl_val = last_bar.get('confirmed_swing_low', 'N/A')
+                    br_val = last_bar.get('active_break_level', 'N/A')
+                    logger.info(f"       💡 5M 轉空臨界點 (需跌破前低): {sl_val} | 轉 None (跌破突破頸線): {br_val}")
                 elif is_bullish_signal:
                     entry_price = price  # Combo #11: OB未失效即刻市價敲進
                     ob_low = last_bar['bullish_ob_low']
