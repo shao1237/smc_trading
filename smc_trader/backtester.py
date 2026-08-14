@@ -54,6 +54,10 @@ class Backtester:
         end_h, end_m = map(int, INTRADAY_EXIT_END.split(':'))
         self.isq_start_min = start_h * 60 + start_m
         self.isq_end_min = end_h * 60 + end_m
+        self.isq_start_sec = (start_h * 60 + start_m) * 60
+        self.isq_end_sec = (end_h * 60 + end_m) * 60
+        self.entry_start_sec = 9 * 3600
+        self.entry_end_sec = 11 * 3600
         
         self.reset()
 
@@ -207,7 +211,7 @@ class Backtester:
         
         ts_series = pd.to_datetime(df_1m['ts'])
         ts_arr = ts_series.values
-        min_arr = (ts_series.dt.hour * 60 + ts_series.dt.minute).values
+        sec_arr = (ts_series.dt.hour * 3600 + ts_series.dt.minute * 60 + ts_series.dt.second).values
         
         mss_bullish = df_1m['mss_bullish'].fillna(False).values
         mss_bearish = df_1m['mss_bearish'].fillna(False).values
@@ -236,7 +240,7 @@ class Backtester:
 
         for i in range(n - 1):
             ts = ts_arr[i]
-            bar_minute = min_arr[i]
+            bar_sec = sec_arr[i]
             close = close_arr[i]
             high = high_arr[i]
             low = low_arr[i]
@@ -248,7 +252,7 @@ class Backtester:
                 o['bars_pending'] += 1
 
             # 3. 當沖強平機制 (ISQ)
-            if self.isq_mode and self.isq_start_min <= bar_minute <= self.isq_end_min:
+            if self.isq_mode and self.isq_start_sec <= bar_sec <= self.isq_end_sec:
                 self.pending_orders.clear()
                 for pos in list(self.positions):
                     self._close_qty(pos, close, pos['qty'], "ISQ", ts)
@@ -273,7 +277,7 @@ class Backtester:
             self._fill_pending_orders(low, high, opn, ts)
             
             # 7. 尋找新訊號與掛單
-            if self.time_filter and not (9 * 60 <= bar_minute <= 11 * 60):
+            if self.time_filter and not (self.entry_start_sec <= bar_sec <= self.entry_end_sec):
                 continue
             if not is_volatile_arr[i]:
                 continue

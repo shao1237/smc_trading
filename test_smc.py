@@ -36,7 +36,10 @@ def test_smc_detection():
     # 人工構造對齊的 5M 大結構（設為 BULLISH，否則 1M 不會交易）
     df_5m_processed = pd.DataFrame({
         'ts': pd.date_range("2026-07-04 09:00:00", periods=4, freq="5min"),
-        'trend_5m': ["BULLISH", "BULLISH", "BULLISH", "BULLISH"]
+        'trend_5m': ["BULLISH", "BULLISH", "BULLISH", "BULLISH"],
+        'confirmed_swing_high': [105.0, 105.0, 105.0, 105.0],
+        'confirmed_swing_low': [95.0, 95.0, 95.0, 95.0],
+        'active_break_level': [105.0, 105.0, 105.0, 105.0]
     })
 
     detector = SMCDetector(swing_window_1m=2, volume_ma_period=5, volume_mult=1.2)
@@ -83,5 +86,62 @@ def test_smc_detection():
 
     print("SMC 演算法單元測試完成！\n")
 
+def test_time_filter_seconds_precision():
+    print("-> 驗證時間濾網秒級精度 (09:00:00 - 11:00:00):")
+    
+    def create_signal_df(ts_str):
+        # 建立 2 根 K 棒，第 1 根觸發 bullish entry (mss_bullish & trend_5m=BULLISH)
+        df = pd.DataFrame({
+            'ts': [pd.Timestamp(ts_str), pd.Timestamp(ts_str) + pd.Timedelta(minutes=1)],
+            'open': [100.0, 100.0],
+            'high': [102.0, 102.0],
+            'low': [99.0, 99.0],
+            'close': [101.0, 101.0],
+            'volume': [1000, 1000],
+            'mss_bullish': [True, False],
+            'mss_bearish': [False, False],
+            'cisd_bullish': [False, False],
+            'cisd_bearish': [False, False],
+            'sweep_low': [False, False],
+            'sweep_high': [False, False],
+            'trend_5m': ["BULLISH", "BULLISH"],
+            'is_volatile': [True, True],
+            'bullish_ob_low': [99.0, 99.0],
+            'bullish_ob_high': [101.0, 101.0],
+            'leg_low_1m': [99.0, 99.0],
+            'confirmed_sl_1m': [98.0, 98.0],
+        })
+        return df
+
+    bt = Backtester(time_filter=True, entry_mode='market')
+    
+    # 測試 1: 11:00:30 (超過 11:00:00，不應進場)
+    df_over = create_signal_df("2026-07-04 11:00:30")
+    trades_over, _ = bt.run(df_over)
+    assert len(trades_over) == 0 and len(bt.pending_orders) == 0, "11:00:30 應被時間濾網過濾"
+    print("   [PASS] 11:00:30 成功被時間濾網過濾 (未建立委託)")
+
+    # 測試 2: 08:59:30 (早於 09:00:00，不應進場)
+    df_early = create_signal_df("2026-07-04 08:59:30")
+    trades_early, _ = bt.run(df_early)
+    assert len(trades_early) == 0 and len(bt.pending_orders) == 0, "08:59:30 應被時間濾網過濾"
+    print("   [PASS] 08:59:30 成功被時間濾網過濾 (未建立委託)")
+
+    # 測試 3: 11:00:00 (剛好 11:00:00，允許進場)
+    df_exact = create_signal_df("2026-07-04 11:00:00")
+    bt.run(df_exact)
+    # Market entry 下單後會在部位中
+    assert len(bt.positions) > 0 or len(bt.trades) > 0, "11:00:00 應允許建立委託"
+    print("   [PASS] 11:00:00 允許建立委託")
+
+    # 測試 4: 09:30:00 (時段內，允許進場)
+    df_valid = create_signal_df("2026-07-04 09:30:00")
+    bt.run(df_valid)
+    assert len(bt.positions) > 0 or len(bt.trades) > 0, "09:30:00 應允許建立委託"
+    print("   [PASS] 09:30:00 允許建立委託")
+
+    print("時間濾網精度測試完成！\n")
+
 if __name__ == "__main__":
     test_smc_detection()
+    test_time_filter_seconds_precision()

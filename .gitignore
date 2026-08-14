@@ -8,3 +8,6 @@ scratch/
 data/balance.json
 logs/
 shioaji.log
+package.json
+package-lock.json
+
