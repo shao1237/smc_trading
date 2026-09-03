@@ -3,6 +3,7 @@ import pandas as pd
 import datetime
 from typing import List, Dict, Any, Tuple
 from smc_trader.backtester import Backtester
+from smc_trader.config import COMMISSION_FEE, FUTURES_POINT_VALUE, SLIPPAGE_POINTS
 from smc_trader.smc_detector import SMCDetector
 
 class StatsValidator:
@@ -10,8 +11,14 @@ class StatsValidator:
     SMC 策略高階統計檢定與驗證模組。
     實作 MCPT、Bonferroni 校正、Walk-Forward 分析與 Bootstrap 信賴區間。
     """
-    def __init__(self, default_alpha: float = 0.05):
+    def __init__(self, default_alpha: float = 0.05,
+                 point_value: float = FUTURES_POINT_VALUE,
+                 slippage: float = SLIPPAGE_POINTS,
+                 commission: float = COMMISSION_FEE):
         self.default_alpha = default_alpha
+        self.point_value = point_value
+        self.slippage = slippage
+        self.commission = commission
 
     def run_bootstrap_ci(self, trades: List[Dict[str, Any]], num_bootstrap: int = 2000) -> Dict[str, Any]:
         """
@@ -69,8 +76,14 @@ class StatsValidator:
                 'distribution': []
             }
 
-        # 提取每筆交易的實際點數變化 (不含方向)
+        # Preserve each execution's lot size and costs.  This keeps the random
+        # baseline comparable to the actual backtest instead of assuming one lot
+        # with fixed, unrelated costs.
         raw_points = np.array([abs(t['gross_points']) for t in trades])
+        quantities = np.array([t['qty'] for t in trades])
+        point_values = np.array([t.get('point_value', self.point_value) for t in trades])
+        slippages = np.array([t.get('slippage_points_per_side', self.slippage) for t in trades])
+        commissions = np.array([t.get('commission_per_side', self.commission) for t in trades])
         net_pnls = np.array([t['pnl'] for t in trades])
         real_profit = np.sum(net_pnls)
         
@@ -81,8 +94,8 @@ class StatsValidator:
         for _ in range(num_permutations):
             random_dirs = rng.choice([-1, 1], size=n_trades)
             rand_gross_points = raw_points * random_dirs
-            rand_net_points = rand_gross_points - 2.0
-            rand_pnl = (rand_net_points * 50.0) - 100.0
+            rand_net_points = rand_gross_points - 2.0 * slippages
+            rand_pnl = rand_net_points * point_values * quantities - 2.0 * commissions * quantities
             random_profits.append(np.sum(rand_pnl))
             
         random_profits = np.array(random_profits)

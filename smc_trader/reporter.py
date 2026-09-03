@@ -10,6 +10,21 @@ class Reporter:
     SMC+SNR 回測報告生成器。
     負責計算指標、繪製資產曲線、統計檢定圖表，並生成網頁報告。
     """
+    EXIT_LABELS = {
+        'TP1': ('部分停利 (TP1)', 'tp'),
+        'TP_Full': ('停利 (TP)', 'tp'),
+        'SL1': ('部分停損 (SL1)', 'sl'),
+        'SL_Full': ('停損 (SL)', 'sl'),
+        'Runner_Rev': ('Runner 反轉出場', 'reverse'),
+        'Reverse': ('反向訊號出場', 'reverse'),
+        'ISQ': ('當沖強平 (ISQ)', 'isq'),
+        'EOD': ('期末強制平倉 (EOD)', 'eod'),
+    }
+
+    @classmethod
+    def format_exit_type(cls, exit_type: str) -> Tuple[str, str]:
+        return cls.EXIT_LABELS.get(exit_type, (exit_type, 'sl'))
+
     def __init__(self, output_dir: str = "."):
         self.output_dir = output_dir
         os.makedirs(output_dir, exist_ok=True)
@@ -167,13 +182,15 @@ class Reporter:
 
         formatted_trades = []
         for t in trades:
+            exit_label, exit_class = self.format_exit_type(t['exit_type'])
             formatted_trades.append({
                 'direction': '多單 (LONG)' if t['direction'] == 'LONG' else '空單 (SHORT)',
                 'entry_time': t['entry_time'].strftime('%Y-%m-%d %H:%M') if isinstance(t['entry_time'], pd.Timestamp) else str(t['entry_time']),
                 'entry_price': round(t['entry_price'], 1),
                 'exit_time': t['exit_time'].strftime('%Y-%m-%d %H:%M') if isinstance(t['exit_time'], pd.Timestamp) else str(t['exit_time']),
                 'exit_price': round(t['exit_price'], 1),
-                'exit_type': '停利 (TP)' if t['exit_type'] == 'TP' else ('當沖強平 (ISQ)' if t['exit_type'] == 'ISQ' else '停損 (SL)'),
+                'exit_type': exit_label,
+                'exit_class': exit_class,
                 'net_points': round(t['net_points'], 1),
                 'pnl': round(t['pnl'], 0),
                 'balance_after': round(t['balance_after'], 0),
@@ -373,6 +390,14 @@ class Reporter:
                     background-color: rgba(245, 158, 11, 0.15);
                     color: var(--accent-amber);
                 }
+                .badge-reverse {
+                    background-color: rgba(96, 165, 250, 0.15);
+                    color: #93c5fd;
+                }
+                .badge-eod {
+                    background-color: rgba(245, 158, 11, 0.15);
+                    color: var(--accent-amber);
+                }
                 footer {
                     text-align: center;
                     padding: 2rem 0;
@@ -500,7 +525,7 @@ class Reporter:
                                     <td>{{ trade.exit_time }}</td>
                                     <td>{{ trade.exit_price }}</td>
                                     <td>
-                                        <span class="badge {% if trade.exit_type == '停利 (TP)' %}badge-tp{% elif trade.exit_type == '當沖強平 (ISQ)' %}badge-isq{% else %}badge-sl{% endif %}">
+                                        <span class="badge {% if trade.exit_class == 'tp' %}badge-tp{% elif trade.exit_class == 'isq' %}badge-isq{% elif trade.exit_class == 'eod' %}badge-eod{% elif trade.exit_class == 'reverse' %}badge-reverse{% else %}badge-sl{% endif %}">
                                             {{ trade.exit_type }}
                                         </span>
                                     </td>

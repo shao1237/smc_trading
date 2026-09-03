@@ -122,7 +122,11 @@ def main():
     val_img_path = None
     if args.validate:
         print("正在執行高階統計檢定 (MCPT, Bootstrap, WFA, Bonferroni)...")
-        validator = StatsValidator()
+        validator = StatsValidator(
+            point_value=backtester.point_value,
+            slippage=backtester.slippage,
+            commission=backtester.commission,
+        )
         
         # A. Bootstrap CI
         boot_res = validator.run_bootstrap_ci(trades, num_bootstrap=2000)
