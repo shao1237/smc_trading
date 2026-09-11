@@ -190,6 +190,70 @@ class LiveMonitor:
             base_price = c
         logger.info(f"初始模擬歷史數據載入完畢，共 {len(self.history_1m)} 根 K 線。")
 
+    def _resolve_contract(self, api, symbol: str = "TXFR1"):
+        """安全取得 Shioaji 期貨合約物件，相容新版字典式 .get() 與舊版屬性存取介面。"""
+        if api is None or not hasattr(api, "Contracts"):
+            return None
+
+        futures = getattr(api.Contracts, "Futures", None)
+        if futures is None:
+            return None
+
+        # 1. 優先嘗試新版字典式介面：api.Contracts.Futures.get("TXF").get(symbol)
+        if hasattr(futures, "get"):
+            group_keys = []
+            if len(symbol) >= 3:
+                group_keys.append(symbol[:3])
+            if "TXF" not in group_keys:
+                group_keys.append("TXF")
+
+            for gk in group_keys:
+                try:
+                    grp = futures.get(gk)
+                    if grp is not None:
+                        if hasattr(grp, "get"):
+                            c = grp.get(symbol)
+                            if c is not None:
+                                return c
+                        try:
+                            c = grp[symbol]
+                            if c is not None:
+                                return c
+                        except (KeyError, TypeError, IndexError):
+                            pass
+                except Exception:
+                    pass
+
+            # 2. 嘗試新版直取代碼：Futures.get(symbol)
+            try:
+                c = futures.get(symbol)
+                if c is not None:
+                    return c
+            except Exception:
+                pass
+
+        # 3. 嘗試舊版屬性式存取：api.Contracts.Futures.TXF
+        try:
+            txf_attr = getattr(futures, "TXF", None)
+            if txf_attr is not None:
+                try:
+                    return txf_attr[symbol]
+                except (KeyError, TypeError, IndexError):
+                    pass
+                c = getattr(txf_attr, symbol, None)
+                if c is not None:
+                    return c
+        except Exception:
+            pass
+
+        # 4. 嘗試直接索引 Futures[symbol]
+        try:
+            return futures[symbol]
+        except (KeyError, TypeError, IndexError, Exception):
+            pass
+
+        return None
+
     def _backfill_history_gap(self, max_backfill_days: int = 5):
         """用已登入的 self.api，把 history_1m 最後一筆到現在這段缺口補上，
         並把合併後的結果寫回滾動快取檔，避免下次開機缺口又從頭累積。
@@ -217,11 +281,7 @@ class LiveMonitor:
             fetch_start = max_start
 
         try:
-            futures = self.api.Contracts.Futures.TXF
-            try:
-                contract = futures["TXFR1"]
-            except KeyError:
-                contract = getattr(futures, "TXFR1", None)
+            contract = self._resolve_contract(self.api, "TXFR1")
             if contract is None:
                 logger.warning("補拉缺口時找不到 TXFR1 合約，略過，沿用現有快取。")
                 return
@@ -282,67 +342,81 @@ class LiveMonitor:
         except Exception as e:
             logger.warning(f"寫回滾動快取失敗：{str(e)}")
 
-    def run(self):
-        """啟動監控"""
-        if self.mode == "shioaji":
-            try:
-                self._run_shioaji()
-            except Exception as e:
-                logger.error(f"Shioaji 真實監控啟動失敗: {str(e)}")
-                logger.warning(f"將自動轉為模擬即時監控模式運行。")
-                self.mode = "mock"
-                
-        if self.mode == "mock":
-            self._run_mock()
+    def _is_txf_trading_time(self, dt: Optional[datetime.datetime] = None) -> bool:
+        """判斷目前時間是否為台指期（TXF）撮合交易時段。
+        
+        時段劃分：
+        - 日盤：週一至週五 08:45 ~ 13:45
+        - 夜盤前半：週一至週五 15:00 ~ 23:59:59
+        - 夜盤後半：週二至週六 00:00 ~ 05:00 (週一凌晨無夜盤)
+        - 休市：晨間 05:00~08:45 (清算維護)、午後 13:45~15:00、週末 (週六05:00 ~ 週一08:45)
+        """
+        if dt is None:
+            dt = datetime.datetime.now()
+        weekday = dt.weekday()  # 0=週一, 4=週五, 5=週六, 6=週日
+        hm = (dt.hour, dt.minute)
 
-    def _run_shioaji(self):
-        """使用 Shioaji API 真實訂閱台指期監控"""
+        # 週日整天休市
+        if weekday == 6:
+            return False
+
+        # 週六：僅 00:00 ~ 05:00 延續週五夜盤
+        if weekday == 5:
+            return hm < (5, 0)
+
+        # 週一：凌晨無夜盤，從 08:45 開始日盤
+        if weekday == 0:
+            if (8, 45) <= hm < (13, 45):
+                return True
+            if hm >= (15, 0):
+                return True
+            return False
+
+        # 週二至週五：00:00~05:00 (前一日夜盤), 08:45~13:45 (日盤), 15:00~24:00 (夜盤)
+        if hm < (5, 0):
+            return True
+        if (8, 45) <= hm < (13, 45):
+            return True
+        if hm >= (15, 0):
+            return True
+
+        return False
+
+    def _safe_logout(self):
+        """安全登出 Shioaji API，忽略 Session 已中斷或不存在的錯誤"""
+        if self.api is not None:
+            try:
+                self.api.logout()
+            except Exception:
+                pass
+
+    def _setup_shioaji_connection(self, is_reconnect: bool = False):
+        """初始化或重新建立 Shioaji 連線、登入、綁定回報與行情訂閱。"""
         if not self.api_key or not self.secret_key:
             raise ValueError("Shioaji 登入資訊不足，請設定 api_key 與 secret_key")
 
+        if is_reconnect:
+            logger.info(f"{C_CYAN}正在自動重新連線 Shioaji API...{C_RESET}")
+            self._safe_logout()
+        else:
+            logger.info(f"{C_CYAN}正在登入 Shioaji API 進行實時監控...{C_RESET}")
+
         api = sj.Shioaji(simulation=SHIOAJI_SIMULATION)
-        logger.info(f"{C_CYAN}正在登入 Shioaji API 進行實時監控...{C_RESET}")
         api.login(api_key=self.api_key, secret_key=self.secret_key)
         logger.info(f"{C_GREEN}登入成功！正在取得台指期近月合約...{C_RESET}")
-        
+
         # 註冊委託/成交回報監聽
         api.set_order_callback(self._on_order_callback)
-        
-        # 尋找當前近月合約
-        futures = api.Contracts.Futures.TXF
-        try:
-            contract = futures["TXFR1"]
-        except KeyError:
-            contract = getattr(futures, "TXFR1", None)
-            
+
+        contract = self._resolve_contract(api, "TXFR1")
         if contract is None:
             raise ValueError("找不到 TXFR1 期貨合約")
 
-        # [FIX] 原本 api / contract 僅為區域變數，_place_simulated_2stage_order()
-        # 內部的 hasattr(self, 'api') 永遠是 False，導致「自動模擬下單」功能
-        # 從 commit c78a8b7 導入以來從未真正執行過，只印了 log、發了 Telegram，
-        # 沒有任何委託送出。這裡補上綁定。
         self.api = api
         self.contract = contract
 
-        # [FIX] 延後到這裡才載入歷史（見 __init__ 裡的說明）。此時 self.api 已經
-        # 登入完成，_init_history() 內部才能用它去補拉「快取最後一筆」到「現在」
-        # 這段缺口，而不是直接沿用一份可能已經放了好幾天的舊快取。
-        self._init_history()
-
-        logger.info(f"{C_GREEN}訂閱商品: {contract.code} - {contract.name}{C_RESET}")
-        logger.info(f"{C_YELLOW}開始接收即時報價，按下 Ctrl+C 結束監控。{C_RESET}")
-        logger.info("=" * 60)
-
         @api.on_tick_fop_v1()
         def on_tick(exchange, tick):
-            # 處理即時 Tick
-            # tick 包含：close, volume, datetime 等
-            # [FIX] 這裡原本完全沒有 try/except。Shioaji 是在自己的背景執行緒
-            # 呼叫這個 callback，任何未被攔截的例外都會被該執行緒吞掉、
-            # 不會顯示在畫面或 log 上 —— 這正是這次「畫面停在訂閱成功、
-            # 之後完全沒有 tick 更新」卻沒有任何錯誤訊息的根本原因。
-            # 加上例外處理後，未來若再出問題，至少 log 檔會留下 traceback。
             try:
                 price = float(tick.close)
                 vol = int(tick.volume)
@@ -352,35 +426,134 @@ class LiveMonitor:
                 logger.exception(f"處理即時 Tick 時發生例外，本筆 tick 已略過: {e}")
 
         api.quote.subscribe(contract, quote_type=sj.QuoteType.Tick)
+        self.last_tick_time = datetime.datetime.now()
 
-        # 訂閱完成後，立刻先分析並輸出當前歷史基礎點位
-        # [FIX] trigger_actions=False：這裡用的是啟動時載入的「快取歷史資料」
-        # （很可能是幾天前的舊資料），只用來印出目前結構狀態方便確認基礎是否正確，
-        # 不應該用它來判斷訊號、發 Telegram 通知或觸發模擬下單，
-        # 否則每次啟動都可能因為快取最後一根舊 K 線恰好符合條件，
-        # 送出一筆用「舊時間戳、舊價位」產生的誤導性即時訊號。
-        logger.info(f"{C_GREEN}訂閱成功！正在進行初始 SMC 結構運算...{C_RESET}")
-        try:
-            self._analyze_and_print_state(trigger_actions=False)
-        except Exception as e:
-            logger.warning(f"初始 SMC 運算提醒: {str(e)}")
+        if not is_reconnect:
+            self._init_history()
+            logger.info(f"{C_GREEN}訂閱商品: {contract.code} - {contract.name}{C_RESET}")
+            logger.info(f"{C_YELLOW}開始接收即時報價，按下 Ctrl+C 結束監控。{C_RESET}")
+            logger.info("=" * 60)
+            logger.info(f"{C_GREEN}訂閱成功！正在進行初始 SMC 結構運算...{C_RESET}")
+            try:
+                self._analyze_and_print_state(trigger_actions=False)
+            except Exception as e:
+                logger.warning(f"初始 SMC 運算提醒: {str(e)}")
+        else:
+            logger.info(f"🔄 正在補拉斷線期間的歷史 K 線缺口...")
+            try:
+                self._backfill_history_gap()
+            except Exception as gap_err:
+                logger.warning(f"重連補拉缺口提醒: {gap_err}")
+            try:
+                self._analyze_and_print_state(trigger_actions=False)
+            except Exception as e:
+                logger.warning(f"重連 SMC 運算提醒: {str(e)}")
+            logger.info(f"{C_GREEN}✅ Shioaji 重連完成！已恢復即時報價監聽。{C_RESET}")
 
-        # 保持執行，並定期檢查是否已經一段時間沒收到任何 tick（斷線/清淡時段提醒）
-        HEARTBEAT_WARN_SECONDS = 60
-        last_warned = False
+    def _place_shioaji_order_with_retry(self, order, purpose: str = "委託"):
+        """安全送出 Shioaji 委託，若遇 401 / Token is expired / Session error 自動重新登入並重試一次。"""
+        if self.api is None or self.contract is None:
+            raise RuntimeError("Shioaji API 或合約尚未初始化")
+
+        max_attempts = 2
+        for attempt in range(1, max_attempts + 1):
+            try:
+                trade = self.api.place_order(self.contract, order)
+                return trade
+            except Exception as e:
+                err_str = str(e)
+                is_auth_error = any(kw in err_str for kw in [
+                    "401", "Token is expired", "Session error", "SessionNotEstablished",
+                    "NotReady", "Connection reset", "Broken pipe"
+                ])
+                if is_auth_error and attempt < max_attempts:
+                    logger.warning(
+                        f"⚠️ [Shioaji 下單攔截] {purpose} 送出時發生認證/連線異常 ({err_str})，"
+                        f"正在自動重新登入並刷新 Token (第 {attempt} 次重試)..."
+                    )
+                    try:
+                        self._setup_shioaji_connection(is_reconnect=True)
+                        continue
+                    except Exception as relogin_err:
+                        logger.error(f"❌ 緊急重新登入失敗: {relogin_err}")
+                        raise
+                else:
+                    raise
+
+    def run(self):
+        """啟動監控"""
+        if self.mode == "shioaji":
+            try:
+                self._run_shioaji()
+            except KeyboardInterrupt:
+                logger.info("監控已手動終止。")
+                return
+            except Exception as e:
+                logger.error(f"Shioaji 真實監控啟動失敗: {str(e)}")
+                logger.warning(f"將自動轉為模擬即時監控模式運行。")
+                self.mode = "mock"
+                
+        if self.mode == "mock":
+            try:
+                self._run_mock()
+            except KeyboardInterrupt:
+                logger.info("模擬監控已手動終止。")
+                return
+
+    def _run_shioaji(self):
+        """使用 Shioaji API 真實訂閱台指期監控"""
+        self._setup_shioaji_connection(is_reconnect=False)
+
+        # 保持執行，監控即時報價與連線健康度
+        RECONNECT_TIMEOUT_SECONDS = 90  # 交易時段超過 90 秒無 tick 即判定斷線重連
+        MARKET_CLOSED_LOG_INTERVAL = 300  # 非交易時段每 5 分鐘印一次待機日誌
+        last_closed_notice_time = 0.0
+        reconnect_cooldown_until = 0.0
+        consecutive_reconnect_failures = 0
+
         try:
             while True:
                 time.sleep(1)
+                now = datetime.datetime.now()
+                is_trading = self._is_txf_trading_time(now)
+
                 if self.last_tick_time is not None:
-                    idle = (datetime.datetime.now() - self.last_tick_time).total_seconds()
-                    if idle >= HEARTBEAT_WARN_SECONDS and not last_warned:
-                        logger.warning(f"⚠️ 已經 {int(idle)} 秒沒有收到任何即時報價，請確認連線 / 是否為非交易時段。")
-                        last_warned = True
-                    elif idle < HEARTBEAT_WARN_SECONDS:
-                        last_warned = False
+                    idle = (now - self.last_tick_time).total_seconds()
+                else:
+                    idle = 0.0
+
+                if is_trading:
+                    # 交易時段：檢查是否逾時無報價
+                    if idle >= RECONNECT_TIMEOUT_SECONDS:
+                        current_ts = time.time()
+                        if current_ts >= reconnect_cooldown_until:
+                            logger.warning(
+                                f"⚠️ [連線中斷警報] 目前為台指期交易時段，但已 {int(idle)} 秒未收到即時報價！"
+                                f"判定行情連線中斷或 Token 已過期，啟動自動重連與補拉缺口機制..."
+                            )
+                            try:
+                                self._setup_shioaji_connection(is_reconnect=True)
+                                consecutive_reconnect_failures = 0
+                                reconnect_cooldown_until = current_ts + 30.0
+                            except Exception as rec_err:
+                                consecutive_reconnect_failures += 1
+                                wait_sec = min(30 * consecutive_reconnect_failures, 180)
+                                reconnect_cooldown_until = current_ts + wait_sec
+                                logger.error(
+                                    f"❌ 自動重連失敗 (連續第 {consecutive_reconnect_failures} 次): {rec_err}，"
+                                    f"將於 {wait_sec} 秒後再次嘗試重連..."
+                                )
+                else:
+                    # 非交易時段（休市 / 維護）：正常待機
+                    current_ts = time.time()
+                    if current_ts - last_closed_notice_time >= MARKET_CLOSED_LOG_INTERVAL:
+                        logger.info(f"🌙 [非交易時段待機中] 台指期目前休市或盤後維護中，等待開盤...")
+                        last_closed_notice_time = current_ts
+
         except KeyboardInterrupt:
-            logger.info(f"監控已手動終止。")
-            api.logout()
+            logger.info("監控已手動終止。")
+            self._safe_logout()
+            raise
 
     def _on_order_callback(self, stat: Any, msg: dict):
         """處理 Shioaji 委託與成交回報"""
@@ -1023,7 +1196,7 @@ class LiveMonitor:
                     order_type=sj.OrderType.ROD,
                     price_type=sj.FuturesPriceType.MKT if hasattr(sj, 'FuturesPriceType') else sj.StockPriceType.MKT
                 )
-                trade = self.api.place_order(self.contract, order)
+                trade = self._place_shioaji_order_with_retry(order, purpose="加碼單")
                 
                 # 記錄此加碼單，供 Callback 配對
                 if trade and trade.order:
@@ -1114,7 +1287,7 @@ class LiveMonitor:
                     order_type=sj.OrderType.ROD, # 市價單(MKT) 在 Shioaji 也可以搭配 ROD
                     price_type=sj.FuturesPriceType.MKT if hasattr(sj, 'FuturesPriceType') else sj.StockPriceType.MKT
                 )
-                trade = self.api.place_order(self.contract, order)
+                trade = self._place_shioaji_order_with_retry(order, purpose="進場單")
                 
                 if trade and trade.order:
                     if 'pending_trades' not in self.active_position:
@@ -1208,10 +1381,25 @@ class LiveMonitor:
                     order_type=sj.OrderType.ROD,  # Shioaji 市價有時也可使用 ROD
                     price_type=sj.FuturesPriceType.MKT if hasattr(sj, 'FuturesPriceType') else sj.StockPriceType.MKT
                 )
-                trade = self.api.place_order(self.contract, order)
+                trade = self._place_shioaji_order_with_retry(order, purpose="平倉單")
                 logger.signal(f"✅ [Shioaji 平倉委託已送出] 等待成交回報... (原因: {reason})")
             except Exception as e:
+                # [CRITICAL FIX] 下單失敗時，必須立即釋放 pending_close 標記！
+                # 否則持倉將永久卡在 pending_close 狀態，後續所有訊號與止損檢查全部被鎖死！
+                pos.pop('pending_close', None)
                 logger.error(f"❌ [Shioaji 平倉單下單失敗]: {str(e)}")
+                try:
+                    fail_msg = (
+                        f"🚨 <b>[Shioaji 平倉委託失敗警報]</b>\n"
+                        f"━━━━━━━━━━━━━━━━━━\n"
+                        f"<b>原因</b>：{reason}\n"
+                        f"<b>口數</b>：{lots} 口\n"
+                        f"<b>錯誤訊息</b>：<code>{str(e)}</code>\n"
+                        f"⚠️ 已自動解除 pending 鎖定，系統後續將繼續監控並嘗試平倉。"
+                    )
+                    send_telegram_notification(fail_msg, chat_id=TELEGRAM_SETTLEMENT_CHAT_ID)
+                except Exception:
+                    pass
         else:
             # 模擬模式 (無真實 API)：直接模擬成交回報
             sim_price = pos['entry_price']

@@ -42,6 +42,69 @@ class ShioajiDataProvider(DataProvider):
             self.api = None
             raise ConnectionError(f"Shioaji 登入過程中發生異常: {str(e)}")
 
+    def _resolve_contract(self, api, symbol: str = "TXFR1"):
+        """安全取得 Shioaji 期貨合約物件，相容新版字典式 .get() 與舊版屬性存取介面。"""
+        if api is None or not hasattr(api, "Contracts"):
+            return None
+
+        futures = getattr(api.Contracts, "Futures", None)
+        if futures is None:
+            return None
+
+        # 1. 優先嘗試新版字典式介面：api.Contracts.Futures.get("TXF").get(symbol)
+        if hasattr(futures, "get"):
+            group_keys = []
+            if len(symbol) >= 3:
+                group_keys.append(symbol[:3])
+            if "TXF" not in group_keys:
+                group_keys.append("TXF")
+
+            for gk in group_keys:
+                try:
+                    grp = futures.get(gk)
+                    if grp is not None:
+                        if hasattr(grp, "get"):
+                            c = grp.get(symbol)
+                            if c is not None:
+                                return c
+                        try:
+                            c = grp[symbol]
+                            if c is not None:
+                                return c
+                        except (KeyError, TypeError, IndexError):
+                            pass
+                except Exception:
+                    pass
+
+            # 2. 嘗試新版直取代碼：Futures.get(symbol)
+            try:
+                c = futures.get(symbol)
+                if c is not None:
+                    return c
+            except Exception:
+                pass
+
+        # 3. 嘗試舊版屬性式存取：api.Contracts.Futures.TXF
+        try:
+            txf_attr = getattr(futures, "TXF", None)
+            if txf_attr is not None:
+                try:
+                    return txf_attr[symbol]
+                except (KeyError, TypeError, IndexError):
+                    pass
+                c = getattr(txf_attr, symbol, None)
+                if c is not None:
+                    return c
+        except Exception:
+            pass
+
+        # 4. 嘗試直接索引 Futures[symbol]
+        try:
+            return futures[symbol]
+        except (KeyError, TypeError, IndexError, Exception):
+            pass
+
+        return None
 
     def get_1m_data(self, start_date: str, end_date: str, symbol: str = "TXFR1") -> pd.DataFrame:
         """
@@ -60,19 +123,8 @@ class ShioajiDataProvider(DataProvider):
         # 尋找期貨合約
         print(f"尋找台指期合約: {symbol}...")
         try:
-            # 取得台指期合約物件，通常是 api.Contracts.Futures.TXF
-            # 我們可以藉由合約清單來配對近月商品
-            # 若為連續月 symbol (如 TXFR1)，通常可以用特定的方式獲取，或者獲取當前的主力合約
-            # 這裡我們支援輸入 TXFR1 (近一) 或具體合約如 TXF202607
-            
-            futures = self.api.Contracts.Futures.TXF
             target_symbol = "TXFR1" if symbol in ["TXFR1", "TXF"] else symbol
-            
-            try:
-                contract = futures[target_symbol]
-            except KeyError:
-                contract = getattr(futures, target_symbol, None)
-                
+            contract = self._resolve_contract(self.api, target_symbol)
             if contract is None:
                 raise ValueError(f"找不到指定的期貨合約: {target_symbol}")
                 
