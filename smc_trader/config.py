@@ -7,8 +7,8 @@ PROJECT_ROOT = Path(__file__).parent.parent
 load_dotenv(PROJECT_ROOT / ".env")
 
 # --- Shioaji API 設定 ---
-SHIOAJI_API_KEY = os.getenv("API_KEY", "")
-SHIOAJI_SECRET_KEY = os.getenv("SECRET_KEY", "")
+SHIOAJI_API_KEY = os.getenv("SHIOAJI_API_KEY") or os.getenv("API_KEY", "")
+SHIOAJI_SECRET_KEY = os.getenv("SHIOAJI_SECRET_KEY") or os.getenv("SECRET_KEY", "")
 SHIOAJI_SIMULATION = os.getenv("SHIOAJI_SIMULATION", "true").lower() == "true"
 
 
