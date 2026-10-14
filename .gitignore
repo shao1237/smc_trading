@@ -1,5 +1,4 @@
 .env
-data_cache/
 reports/
 __pycache__/
 *.pyc
