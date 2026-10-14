@@ -3,7 +3,6 @@ reports/
 __pycache__/
 *.pyc
 .vscode/
-scratch/
 data/balance.json
 package.json
 package-lock.json
