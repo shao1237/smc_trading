@@ -7,6 +7,8 @@ import pandas as pd
 from smc_trader.config import (
     COMMISSION_FEE,
     DEFAULT_RR,
+    ENTRY_WINDOW_END,
+    ENTRY_WINDOW_START,
     FUTURES_POINT_VALUE,
     INITIAL_CAPITAL,
     INTRADAY_EXIT_END,
@@ -35,11 +37,11 @@ class Backtester:
         default_rr: float = DEFAULT_RR,
         max_pending_bars: int = MAX_PENDING_BARS,
         max_sl_points: float = MAX_SL_POINTS,
-        time_filter: bool = False,
+        time_filter: bool = True,
         entry_mode: str = "limit",
         sl_mode: str = "single",
         tp_mode: str = "two_stage",
-        isq_mode: bool = False,
+        isq_mode: bool = True,
         add_on_mode: bool = True,
         max_sl2_points: Optional[float] = None,
         addon_independent_legs: bool = False,
@@ -64,8 +66,10 @@ class Backtester:
         end_h, end_m = map(int, INTRADAY_EXIT_END.split(":"))
         self.isq_start_sec = (start_h * 60 + start_m) * 60
         self.isq_end_sec = (end_h * 60 + end_m) * 60
-        self.entry_start_sec = 9 * 3600
-        self.entry_end_sec = 11 * 3600
+        start_h, start_m = map(int, ENTRY_WINDOW_START.split(":"))
+        end_h, end_m = map(int, ENTRY_WINDOW_END.split(":"))
+        self.entry_start_sec = (start_h * 60 + start_m) * 60
+        self.entry_end_sec = (end_h * 60 + end_m) * 60
         self.reset()
 
     def reset(self) -> None:

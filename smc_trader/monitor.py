@@ -12,7 +12,8 @@ from smc_trader.config import (
     SHIOAJI_API_KEY, SHIOAJI_SECRET_KEY, SHIOAJI_SIMULATION,
     SWING_WINDOW_5M, SWING_WINDOW_1M, VOLUME_MA_PERIOD, VOLUME_MULT,
     DEFAULT_RR, MAX_SL_POINTS, TELEGRAM_SIGNAL_CHAT_ID, TELEGRAM_SETTLEMENT_CHAT_ID,
-    SLIPPAGE_POINTS, COMMISSION_FEE, ATR_MULT
+    SLIPPAGE_POINTS, COMMISSION_FEE, ATR_MULT, MAX_POSITION_LOTS,
+    ENTRY_WINDOW_START, ENTRY_WINDOW_END, INTRADAY_EXIT_START, INTRADAY_EXIT_END
 )
 from smc_trader.smc_detector import SMCDetector
 from smc_trader.telegram_sender import send_telegram_notification
@@ -49,9 +50,17 @@ class LiveMonitor:
     動態接收 (或模擬) 報價，合建成 1M 與 5M K 線，並即時識別 SMC 指標與信號。
     """
     def __init__(self, mode: str = "mock", api_key: str = "", secret_key: str = "",
-                 time_filter: bool = False, entry_mode: str = 'limit', sl_mode: str = 'single',
-                 tp_mode: str = 'two_stage', isq_mode: bool = False, add_on_mode: bool = True):
+                 time_filter: bool = True, entry_mode: str = 'limit', sl_mode: str = 'single',
+                 tp_mode: str = 'two_stage', isq_mode: bool = True, add_on_mode: bool = True):
         self.time_filter = time_filter
+        start_h, start_m = map(int, ENTRY_WINDOW_START.split(":"))
+        end_h, end_m = map(int, ENTRY_WINDOW_END.split(":"))
+        self.entry_start_sec = (start_h * 60 + start_m) * 60
+        self.entry_end_sec = (end_h * 60 + end_m) * 60
+        exit_start_h, exit_start_m = map(int, INTRADAY_EXIT_START.split(":"))
+        exit_end_h, exit_end_m = map(int, INTRADAY_EXIT_END.split(":"))
+        self.isq_start_sec = (exit_start_h * 60 + exit_start_m) * 60
+        self.isq_end_sec = (exit_end_h * 60 + exit_end_m) * 60
         self.entry_mode = entry_mode
         self.sl_mode = sl_mode
         self.tp_mode = tp_mode
@@ -332,13 +341,15 @@ class LiveMonitor:
 
     def _save_rolling_cache(self):
         """把目前 history_1m 寫回固定檔名的滾動快取，供下次開機直接沿用/繼續補。"""
+        if not self.history_1m:
+            return
         try:
             from smc_trader.config import DATA_CACHE_DIR
             os.makedirs(DATA_CACHE_DIR, exist_ok=True)
             cache_file = os.path.join(DATA_CACHE_DIR, "shioaji_TXFR1_latest.csv")
             df = pd.DataFrame(self.history_1m)
             df.to_csv(cache_file, index=False)
-            logger.info(f"💾 已將最新歷史資料寫回滾動快取：{cache_file}")
+            logger.info(f"💾 已將最新歷史資料（共 {len(self.history_1m)} 根）寫回滾動快取：{cache_file}")
         except Exception as e:
             logger.warning(f"寫回滾動快取失敗：{str(e)}")
 
@@ -402,7 +413,7 @@ class LiveMonitor:
             logger.info(f"{C_CYAN}正在登入 Shioaji API 進行實時監控...{C_RESET}")
 
         api = sj.Shioaji(simulation=SHIOAJI_SIMULATION)
-        api.login(api_key=self.api_key, secret_key=self.secret_key)
+        api.login(api_key=self.api_key, secret_key=self.secret_key, receive_window=60000)
         logger.info(f"{C_GREEN}登入成功！正在取得台指期近月合約...{C_RESET}")
 
         # 註冊委託/成交回報監聽
@@ -482,23 +493,27 @@ class LiveMonitor:
 
     def run(self):
         """啟動監控"""
-        if self.mode == "shioaji":
-            try:
-                self._run_shioaji()
-            except KeyboardInterrupt:
-                logger.info("監控已手動終止。")
-                return
-            except Exception as e:
-                logger.error(f"Shioaji 真實監控啟動失敗: {str(e)}")
-                logger.warning(f"將自動轉為模擬即時監控模式運行。")
-                self.mode = "mock"
-                
-        if self.mode == "mock":
-            try:
-                self._run_mock()
-            except KeyboardInterrupt:
-                logger.info("模擬監控已手動終止。")
-                return
+        try:
+            if self.mode == "shioaji":
+                try:
+                    self._run_shioaji()
+                except KeyboardInterrupt:
+                    logger.info("監控已手動終止。")
+                    return
+                except Exception as e:
+                    logger.error(f"Shioaji 真實監控啟動失敗: {str(e)}")
+                    logger.warning(f"將自動轉為模擬即時監控模式運行。")
+                    self.mode = "mock"
+
+            if self.mode == "mock":
+                try:
+                    self._run_mock()
+                except KeyboardInterrupt:
+                    logger.info("模擬監控已手動終止。")
+                    return
+        finally:
+            self._save_rolling_cache()
+            self._safe_logout()
 
     def _run_shioaji(self):
         """使用 Shioaji API 真實訂閱台指期監控"""
@@ -551,8 +566,6 @@ class LiveMonitor:
                         last_closed_notice_time = current_ts
 
         except KeyboardInterrupt:
-            logger.info("監控已手動終止。")
-            self._safe_logout()
             raise
 
     def _on_order_callback(self, stat: Any, msg: dict):
@@ -576,11 +589,18 @@ class LiveMonitor:
                 if not pos:
                     return
                 
-                # 若為進場單，記錄真實成交均價（為簡化，直接取第一筆成交價或更新均價）
-                if 'real_entry_price' not in pos:
-                    pos['real_entry_price'] = float(price)
-                    
-                    # 發送真實開倉戰報 (因模擬/真實單皆會觸發 callback，此處為真正確立持倉的時機)
+                # Entry and add-on orders may fill in multiple pieces. Keep a
+                # quantity-weighted basis so realized PnL reflects all executions.
+                if 'pending_close' not in pos:
+                    fill_qty = int(qty)
+                    pos['entry_filled_lots'] = pos.get('entry_filled_lots', 0) + fill_qty
+                    pos['entry_fill_value'] = pos.get('entry_fill_value', 0.0) + float(price) * fill_qty
+                    if pos['entry_filled_lots']:
+                        pos['real_entry_price'] = pos['entry_fill_value'] / pos['entry_filled_lots']
+
+                if 'pending_close' not in pos and not pos.get('entry_notice_sent', False):
+                    pos['entry_notice_sent'] = True
+                    # Send one open report on the first actual fill.
                     direction = pos.get('direction', 'UNKNOWN')
                     dir_label = "多單市價買" if direction == "LONG" else "空單市價賣"
                     dt_str = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
@@ -657,6 +677,7 @@ class LiveMonitor:
             if stage_type == 'SL1':
                 pos['pnl_stage1'] = pos.get('pnl_stage1', 0.0) + net_pnl
                 pos['remaining_lots'] = pos.get('lots', 2) - req_lots
+                self._remove_closed_entry_basis(pos, entry_p, req_lots)
             else:
                 if 'pending_new_order' in pos:
                     new_ord = pos.pop('pending_new_order')
@@ -672,9 +693,12 @@ class LiveMonitor:
             
         elif stage_type == 'TP1':
             pos['stage'] = 2
-            pos['sl'] = pos['entry_price'] # 保本
+            # Use the execution-weighted basis. Add-on fills can materially move
+            # the true break-even level away from the original signal price.
+            pos['sl'] = pos.get('real_entry_price', pos['entry_price'])
             pos['pnl_stage1'] = net_pnl
             pos['remaining_lots'] = pos.get('lots', 2) - req_lots
+            self._remove_closed_entry_basis(pos, entry_p, req_lots)
             
             msg = (
                 f"🎉 <b>[SMC 真實平倉戰報 - 部分停利]</b>\n"
@@ -950,6 +974,15 @@ class LiveMonitor:
 
         if has_signal and trigger_actions:
             dt_str = last_bar['ts'].strftime('%Y-%m-%d %H:%M:%S')
+            # Position management continues all day, but new exposure must match
+            # the documented 09:00–11:00 strategy window.
+            bar_time = last_bar['ts'].time()
+            bar_sec = bar_time.hour * 3600 + bar_time.minute * 60 + bar_time.second
+            if self.time_filter and not (self.entry_start_sec <= bar_sec <= self.entry_end_sec):
+                logger.info(
+                    f"       🚫 [訊號過濾] 非進場時段 ({ENTRY_WINDOW_START}-{ENTRY_WINDOW_END})，略過新開倉/加碼"
+                )
+                return
             
             # 動態計算交易建議與進場、停損、二階段停利價格
             is_bullish_signal = "bullish" in signal_tg_name.lower() or "sweep low" in signal_tg_name.lower() or "mss bullish" in signal_tg_name.lower() or "cisd bullish" in signal_tg_name.lower()
@@ -1143,15 +1176,32 @@ class LiveMonitor:
         pos = self.active_position
         add_lots = 1
 
-        if pos.get('stage') == 2:
-            # 原持倉已過 TP1、剩餘部位保本續抱中：把加碼口數併入剩餘部位，
-            # 並用新訊號的 SL/TP1 重新展開一輪停利週期（stage 重設為 1）。
-            # 先前 TP1 那筆已落袋的損益 (pnl_stage1) 予以保留，最終結算時會一併加總。
+        was_stage2 = pos.get('stage') == 2
+        if was_stage2:
             old_lots = pos.get('remaining_lots', pos.get('lots', 2))
-            pos['stage'] = 1
-            pos.pop('remaining_lots', None)
         else:
             old_lots = pos.get('lots', 2)
+
+        if old_lots + add_lots > MAX_POSITION_LOTS:
+            logger.info(
+                f"⏸️ [加碼上限] 目前 {old_lots} 口，達到最多 {MAX_POSITION_LOTS} 口，略過本次加碼訊號。"
+            )
+            return
+
+        current_entry = pos.get('real_entry_price', pos['entry_price'])
+        combined_entry = (current_entry * old_lots + entry_price * add_lots) / (old_lots + add_lots)
+        combined_risk_points = abs(combined_entry - sl_price)
+        if combined_risk_points > MAX_SL_POINTS:
+            logger.info(
+                f"⏸️ [加碼風險上限] 加碼後均價 {combined_entry:.1f} 到新停損 {sl_price:.1f}"
+                f" 相差 {combined_risk_points:.1f} 點，超過 {MAX_SL_POINTS:.0f} 點，略過加碼。"
+            )
+            return
+
+        if was_stage2:
+            # Only reset the runner after the add-on passes the exposure checks.
+            pos['stage'] = 1
+            pos.pop('remaining_lots', None)
 
         new_lots = old_lots + add_lots
         preview_close = math.ceil(new_lots / 2)
@@ -1262,7 +1312,10 @@ class LiveMonitor:
             'tp1': tp1_price,
             'stage': 1,
             'signal_level': signal_level,
-            'lots': lots
+            'lots': lots,
+            'entry_filled_lots': 0,
+            'entry_fill_value': 0.0,
+            'entry_notice_sent': False,
         }
         
         if self.mode == "mock" and getattr(self, 'entry_mode', 'market') == 'limit':
@@ -1312,17 +1365,32 @@ class LiveMonitor:
             self._on_order_callback(deal_state, msg)
 
     def _calc_pnl(self, entry_price: float, exit_price: float, direction: str, lots: int) -> "tuple[float, float]":
-        """依離場價格與口數，計算扣除滑價與手續費後的淨點數與淨損益(NTD)。
+        """依成交價格與口數計算淨點數與淨損益(NTD)。
 
         [FIX] 舊版公式（`net_pts*50 - 100`）完全沒有依口數縮放，就算文字寫「2 口」，
         算出來的錢其實只等於 1 口的損益。這裡統一改用小台每口 50 NTD 點值，
-        並依 config.py 的 SLIPPAGE_POINTS / COMMISSION_FEE（單邊）換算成來回成本，
-        正確依 `lots` 縮放。
+        mock fill 依 config.py 的 SLIPPAGE_POINTS（單邊）估算來回滑價；券商回報價已含
+        實際滑價，不重複扣除。手續費依 COMMISSION_FEE（單邊）換算來回成本，並按
+        `lots` 縮放。
         """
         dir_mult = 1 if direction == 'LONG' else -1
-        net_pts = (exit_price - entry_price) * dir_mult - ROUNDTRIP_SLIPPAGE_PTS
+        # Broker callback prices are actual fills, so their execution slippage is
+        # already reflected in entry_price/exit_price. Only mock fills need the
+        # configured synthetic slippage deduction.
+        slippage_pts = 0.0 if self.api is not None and self.contract is not None else ROUNDTRIP_SLIPPAGE_PTS
+        net_pts = (exit_price - entry_price) * dir_mult - slippage_pts
         net_pnl = net_pts * MINI_POINT_VALUE * lots - ROUNDTRIP_COMMISSION_PER_LOT * lots
         return net_pts, net_pnl
+
+    @staticmethod
+    def _remove_closed_entry_basis(pos: dict, entry_price: float, closed_lots: int) -> None:
+        """Remove a partial exit from the tracked weighted-average open basis."""
+        filled_lots = max(0, pos.get('entry_filled_lots', 0) - closed_lots)
+        fill_value = max(0.0, pos.get('entry_fill_value', 0.0) - entry_price * closed_lots)
+        pos['entry_filled_lots'] = filled_lots
+        pos['entry_fill_value'] = fill_value
+        if filled_lots:
+            pos['real_entry_price'] = fill_value / filled_lots
 
     # ── 餘額暫存檔管理 ──
     def _init_balance_file(self):
@@ -1440,6 +1508,19 @@ class LiveMonitor:
 
         if 'pending_close' in pos:
             return
+
+        if self.isq_mode:
+            bar_time = last_bar['ts'].time()
+            bar_sec = bar_time.hour * 3600 + bar_time.minute * 60 + bar_time.second
+            if self.isq_start_sec <= bar_sec <= self.isq_end_sec:
+                close_lots = pos.get('remaining_lots', pos.get('lots', 0))
+                if close_lots > 0:
+                    self._send_close_order(
+                        close_lots,
+                        'FINAL',
+                        f"⏰ 當沖強制平倉 ({INTRADAY_EXIT_START}-{INTRADAY_EXIT_END})"
+                    )
+                return
 
         price = last_bar['close']
         high = last_bar['high']

@@ -105,7 +105,9 @@ def main():
     backtester = Backtester(
         initial_capital=INITIAL_CAPITAL,
         default_rr=args.rr,
-        max_sl_points=args.max_sl
+        max_sl_points=args.max_sl,
+        time_filter=True,
+        isq_mode=True
     )
     trades, df_backtested = backtester.run(df_1m_processed)
     print(f"回測執行完畢。總成交交易筆數: {len(trades)} 筆")

@@ -94,12 +94,17 @@ class SMCDetector:
         # [NEW] 5M ATR：作為動態緩衝的基礎。用 5M 自己的 high/low/close 算 True Range，
         # 再取 rolling mean。ATR 不足（資料剛開始還不夠 atr_5m_period 根）時為 NaN，
         # 迴圈裡會 fallback 用 self.pullback_buffer_pts 這個固定值。
-        prev_close_5m = df_5m['close'].shift(1)
+        # Reset ATR at each actual data session. Grouping only by day/night
+        # would still bridge one night session to the next night session.
+        session_id_5m = df_5m['ts'].diff().gt(pd.Timedelta(minutes=15)).cumsum()
+        prev_close_5m = df_5m.groupby(session_id_5m)['close'].shift(1)
         tr1 = df_5m['high'] - df_5m['low']
         tr2 = (df_5m['high'] - prev_close_5m).abs()
         tr3 = (df_5m['low'] - prev_close_5m).abs()
         tr_5m = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1, skipna=True)
-        atr_5m_arr = tr_5m.rolling(window=self.atr_5m_period, min_periods=1).mean().values
+        atr_5m_arr = tr_5m.groupby(session_id_5m).transform(
+            lambda x: x.rolling(window=self.atr_5m_period, min_periods=1).mean()
+        ).values
         df_5m['atr_5m'] = atr_5m_arr
 
         last_sh = np.nan
@@ -256,26 +261,34 @@ class SMCDetector:
             (df_1m['ts'].dt.time >= dt_mod.time(8, 45)) & (df_1m['ts'].dt.time <= dt_mod.time(13, 45)), 
             'Day', 'Night'
         )
+        # A session is a continuous run of bars. This resets rolling indicators
+        # after the day/night break and after a missing-data gap, including the
+        # overnight gap between consecutive Night sessions.
+        session_break = (
+            df_1m['ts'].diff().gt(pd.Timedelta(minutes=15))
+            | df_1m['session_type'].ne(df_1m['session_type'].shift(1))
+        )
+        session_id_1m = session_break.cumsum()
 
         # 3. 計算 Volume MA 用於檢測爆量 (隔離日夜盤計算，避免夜盤開盤誤判)
-        df_1m['vol_ma'] = df_1m.groupby('session_type')['volume'].transform(
+        df_1m['vol_ma'] = df_1m.groupby(session_id_1m)['volume'].transform(
             lambda x: x.rolling(window=self.volume_ma_period, min_periods=1).mean()
         )
         df_1m['is_vol_spike'] = df_1m['volume'] >= (df_1m['vol_ma'] * self.volume_mult)
 
         # 3.5 計算 ATR 與波動濾網標記
-        # 依 session_type 分組取 shift(1)，避免跨盤跳空缺口污染 TR 計算
-        prev_close = df_1m.groupby('session_type')['close'].shift(1)
+        # 依實際連續 session 分組，避免跨盤與跨日缺口污染 TR 計算。
+        prev_close = df_1m.groupby(session_id_1m)['close'].shift(1)
         tr1 = df_1m['high'] - df_1m['low']
         tr2 = (df_1m['high'] - prev_close).abs()
         tr3 = (df_1m['low'] - prev_close).abs()
         df_1m['tr'] = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
         
         # 隔離日夜盤的 ATR 均線計算，避免早盤高波動影響夜盤初期的波動率判定
-        df_1m['atr'] = df_1m.groupby('session_type')['tr'].transform(
+        df_1m['atr'] = df_1m.groupby(session_id_1m)['tr'].transform(
             lambda x: x.rolling(window=self.atr_period, min_periods=1).mean()
         )
-        df_1m['atr_ma'] = df_1m.groupby('session_type')['atr'].transform(
+        df_1m['atr_ma'] = df_1m.groupby(session_id_1m)['atr'].transform(
             lambda x: x.rolling(window=self.atr_ma_period, min_periods=1).mean()
         )
         

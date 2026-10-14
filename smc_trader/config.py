@@ -34,6 +34,9 @@ COMMISSION_FEE = 20.0        # 每筆交易單邊手續費 NTD (小台來回預�
 DEFAULT_RR = 4.8             # 預設風險報酬比 (Risk-Reward Ratio)
 MAX_PENDING_BARS = 10        # 限價單觸發後，最多等待幾根 K 棒未成交則取消
 MAX_SL_POINTS = 80.0        # 單筆交易最大止損點數上限
+MAX_POSITION_LOTS = 3       # 初始 2 口最多加碼 1 口，避免同方向訊號無上限擴倉
+ENTRY_WINDOW_START = "09:00"
+ENTRY_WINDOW_END = "11:00"
 
 # --- ATR 波動濾網參數 ---
 ATR_PERIOD = 14              # ATR 計算週期
