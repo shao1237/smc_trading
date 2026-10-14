@@ -1,0 +1,886 @@
+[pid:11600] 2026-08-10T02:15:56.470591Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:11600] 2026-08-10T02:15:56.696894Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 2
+[pid:11600] 2026-08-10T02:15:56.711354Z  INFO shioaji::api::api_v1::contracts::cache: Removing old cache file: C:\Users\User\.shioaji\contracts-1.5.2-FUT-TW.parquet.lock
+[pid:11600] 2026-08-10T02:15:56.711599Z  INFO shioaji::api::api_v1::contracts::cache: Removing old cache file: C:\Users\User\.shioaji\contracts-1.5.2-IND-TW.parquet.lock
+[pid:11600] 2026-08-10T02:15:56.711787Z  INFO shioaji::api::api_v1::contracts::cache: Removing old cache file: C:\Users\User\.shioaji\contracts-1.5.2-OPT-TW.parquet.lock
+[pid:11600] 2026-08-10T02:15:56.712120Z  INFO shioaji::api::api_v1::contracts::cache: Removing old cache file: C:\Users\User\.shioaji\contracts-1.5.2-STK-TW.parquet.lock
+[pid:11600] 2026-08-10T02:15:56.736535Z  INFO shioaji::api::api_v1::contracts::api: Fetched 127 IND contracts (1 pages)
+[pid:11600] 2026-08-10T02:16:01.674188Z  INFO shioaji::api::api_v1::contracts::api: Fetched 43367 STK contracts (9 pages)
+[pid:11600] 2026-08-10T02:16:02.057402Z  INFO shioaji::api::api_v1::contracts::api: Fetched 2602 FUT contracts (1 pages)
+[pid:11600] 2026-08-10T02:16:03.221720Z  INFO shioaji::api::api_v1::contracts::api: Fetched 8972 OPT contracts (2 pages)
+[pid:11600] 2026-08-10T02:16:03.245121Z  INFO _core::api::auth::login: Loaded 55068 contracts after login
+[pid:19992] 2026-08-11T00:55:14.712958Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:19992] 2026-08-11T00:55:14.842135Z  INFO shioaji::api: msg receiver error: Closed
+[pid:19992] 2026-08-11T00:55:14.842142Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:17572] 2026-08-11T00:55:53.962762Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:17572] 2026-08-11T00:55:54.335405Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:17572] 2026-08-11T00:55:54.335393Z  INFO shioaji::api: msg receiver error: Closed
+[pid:22812] 2026-08-11T00:56:45.276530Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:22812] 2026-08-11T00:56:45.342523Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:22812] 2026-08-11T00:56:45.342513Z  INFO shioaji::api: msg receiver error: Closed
+[pid:13864] 2026-08-11T01:00:57.309407Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:13864] 2026-08-11T01:00:57.449177Z  INFO shioaji::api: msg receiver error: Closed
+[pid:13864] 2026-08-11T01:00:57.449186Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:22804] 2026-08-11T01:02:05.506104Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:22804] 2026-08-11T01:02:05.963857Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:22804] 2026-08-11T01:02:05.999656Z  INFO shioaji::api::api_v1::contracts::api: Fetched 127 IND contracts (1 pages)
+[pid:22804] 2026-08-11T01:02:12.456695Z  INFO shioaji::api::api_v1::contracts::api: Fetched 43132 STK contracts (9 pages)
+[pid:22804] 2026-08-11T01:02:12.936772Z  INFO shioaji::api::api_v1::contracts::api: Fetched 2610 FUT contracts (1 pages)
+[pid:22804] 2026-08-11T01:02:14.311935Z  INFO shioaji::api::api_v1::contracts::api: Fetched 9084 OPT contracts (2 pages)
+[pid:22804] 2026-08-11T01:02:14.334832Z  INFO _core::api::auth::login: Loaded 54953 contracts after login
+[pid:19532] 2026-08-11T03:42:29.796469Z  INFO shioaji::api::api_v1::auth::token_login: Found cached token from slot 1, verifying...
+[pid:19532] 2026-08-11T03:42:29.846885Z  INFO shioaji::api::api_v1::auth::token_login: Cached token is valid, using it
+[pid:19532] 2026-08-11T03:42:29.871882Z  INFO shioaji::api::api_v1::contracts::api: Fetched 127 IND contracts (1 pages)
+[pid:19532] 2026-08-11T03:42:34.350429Z  INFO shioaji::api::api_v1::contracts::api: Fetched 43132 STK contracts (9 pages)
+[pid:19532] 2026-08-11T03:42:34.723874Z  INFO shioaji::api::api_v1::contracts::api: Fetched 2610 FUT contracts (1 pages)
+[pid:19532] 2026-08-11T03:42:35.956894Z  INFO shioaji::api::api_v1::contracts::api: Fetched 9084 OPT contracts (2 pages)
+[pid:19532] 2026-08-11T03:42:35.985594Z  INFO _core::api::auth::login: Loaded 54953 contracts after login
+[pid:14520] 2026-08-12T00:40:26.827996Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:14520] 2026-08-12T00:40:27.200019Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 2
+[pid:14520] 2026-08-12T00:40:31.513717Z  INFO shioaji::api::api_v1::contracts::api: Fetched 127 IND contracts (1 pages)
+[pid:14520] 2026-08-12T00:40:49.467300Z  INFO shioaji::api::api_v1::contracts::api: Fetched 43345 STK contracts (9 pages)
+[pid:14520] 2026-08-12T00:40:50.564013Z  INFO shioaji::api::api_v1::contracts::api: Fetched 2612 FUT contracts (1 pages)
+[pid:14520] 2026-08-12T00:40:52.760606Z  INFO shioaji::api::api_v1::contracts::api: Fetched 9594 OPT contracts (2 pages)
+[pid:14520] 2026-08-12T00:40:52.787370Z  INFO _core::api::auth::login: Loaded 55678 contracts after login
+[pid:19532] 2026-08-12T01:18:08.023228Z  INFO shioaji::api::session: Received 401, proactively disconnecting Solace session to align with canonical shioaji
+[pid:14520] 2026-08-13T00:45:12.316726Z  INFO shioaji::api::session: Received 401, proactively disconnecting Solace session to align with canonical shioaji
+[pid:14520] 2026-08-13T00:52:21.851344Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:14520] 2026-08-13T00:52:21.851553Z  INFO shioaji::api: msg receiver error: Closed
+[pid:21676] 2026-08-13T00:52:26.846617Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:21676] 2026-08-13T00:52:27.121238Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 2
+[pid:21676] 2026-08-13T00:52:27.173437Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:21676] 2026-08-13T00:52:27.183017Z  INFO shioaji::api::api_v1::contracts::api: Loaded 43559 STK contracts from cache
+[pid:21676] 2026-08-13T00:52:27.189764Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2614 FUT contracts from cache
+[pid:21676] 2026-08-13T00:52:27.196000Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8930 OPT contracts from cache
+[pid:21676] 2026-08-13T00:52:27.196068Z  INFO _core::api::auth::login: Loaded 55230 contracts after login
+[pid:21676] 2026-08-14T00:28:40.135278Z  INFO shioaji::api: msg receiver error: Closed
+[pid:21676] 2026-08-14T00:28:40.135335Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:25880] 2026-08-14T00:28:50.868289Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:25880] 2026-08-14T00:28:51.071588Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 2
+[pid:25880] 2026-08-14T00:28:51.091649Z  INFO shioaji::api::api_v1::contracts::cache: Removing old cache file: C:\Users\User\.shioaji\contracts-1.5.3-FUT-TW.parquet.lock
+[pid:25880] 2026-08-14T00:28:51.092109Z  INFO shioaji::api::api_v1::contracts::cache: Removing old cache file: C:\Users\User\.shioaji\contracts-1.5.3-IND-TW.parquet.lock
+[pid:25880] 2026-08-14T00:28:51.092344Z  INFO shioaji::api::api_v1::contracts::cache: Removing old cache file: C:\Users\User\.shioaji\contracts-1.5.3-OPT-TW.parquet.lock
+[pid:25880] 2026-08-14T00:28:51.092543Z  INFO shioaji::api::api_v1::contracts::cache: Removing old cache file: C:\Users\User\.shioaji\contracts-1.5.3-STK-TW.parquet.lock
+[pid:25880] 2026-08-14T00:28:51.113225Z  INFO shioaji::api::api_v1::contracts::api: Fetched 127 IND contracts (1 pages)
+[pid:25880] 2026-08-14T00:28:56.020959Z  INFO shioaji::api::api_v1::contracts::api: Fetched 43757 STK contracts (9 pages)
+[pid:25880] 2026-08-14T00:28:56.380626Z  INFO shioaji::api::api_v1::contracts::api: Fetched 2614 FUT contracts (1 pages)
+[pid:25880] 2026-08-14T00:28:57.612467Z  INFO shioaji::api::api_v1::contracts::api: Fetched 9342 OPT contracts (2 pages)
+[pid:25880] 2026-08-14T00:28:57.640392Z  INFO _core::api::auth::login: Loaded 55840 contracts after login
+[pid:1908] 2026-08-17T05:02:17.223540Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:1908] 2026-08-17T05:02:18.262770Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 2
+[pid:1908] 2026-08-17T05:02:18.274457Z  INFO shioaji::api::api_v1::contracts::cache: Removing old cache file: C:\Users\User\.shioaji\contracts-1.5.2-FUT-TW.parquet.lock
+[pid:1908] 2026-08-17T05:02:18.274675Z  INFO shioaji::api::api_v1::contracts::cache: Removing old cache file: C:\Users\User\.shioaji\contracts-1.5.2-IND-TW.parquet.lock
+[pid:1908] 2026-08-17T05:02:18.274867Z  INFO shioaji::api::api_v1::contracts::cache: Removing old cache file: C:\Users\User\.shioaji\contracts-1.5.2-OPT-TW.parquet.lock
+[pid:1908] 2026-08-17T05:02:18.275053Z  INFO shioaji::api::api_v1::contracts::cache: Removing old cache file: C:\Users\User\.shioaji\contracts-1.5.2-STK-TW.parquet.lock
+[pid:1908] 2026-08-17T05:02:18.295332Z  INFO shioaji::api::api_v1::contracts::api: Fetched 127 IND contracts (1 pages)
+[pid:1908] 2026-08-17T05:02:23.498120Z  INFO shioaji::api::api_v1::contracts::api: Fetched 43943 STK contracts (9 pages)
+[pid:1908] 2026-08-17T05:02:23.874051Z  INFO shioaji::api::api_v1::contracts::api: Fetched 2612 FUT contracts (1 pages)
+[pid:1908] 2026-08-17T05:02:25.257387Z  INFO shioaji::api::api_v1::contracts::api: Fetched 8809 OPT contracts (2 pages)
+[pid:1908] 2026-08-17T05:02:25.282532Z  INFO _core::api::auth::login: Loaded 55491 contracts after login
+[pid:18048] 2026-08-18T00:53:11.153401Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:18048] 2026-08-18T00:53:11.342679Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 3
+[pid:18048] 2026-08-18T00:53:11.383494Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:18048] 2026-08-18T00:53:11.392638Z  INFO shioaji::api::api_v1::contracts::api: Loaded 44067 STK contracts from cache
+[pid:18048] 2026-08-18T00:53:11.399905Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2616 FUT contracts from cache
+[pid:18048] 2026-08-18T00:53:11.406374Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8897 OPT contracts from cache
+[pid:18048] 2026-08-18T00:53:11.406440Z  INFO _core::api::auth::login: Loaded 55707 contracts after login
+[pid:18048] 2026-08-19T00:57:04.174166Z  INFO shioaji::api::session: Received 401, proactively disconnecting Solace session to align with canonical shioaji
+[pid:18048] 2026-08-19T12:54:59.435004Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:18048] 2026-08-19T12:54:59.435502Z  INFO shioaji::api: msg receiver error: Closed
+[pid:17236] 2026-08-19T12:55:06.656604Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:17236] 2026-08-19T12:55:06.895275Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:17236] 2026-08-19T12:55:06.934518Z  INFO shioaji::api::api_v1::contracts::api: Fetched 127 IND contracts (1 pages)
+[pid:17236] 2026-08-19T12:55:11.821767Z  INFO shioaji::api::api_v1::contracts::api: Fetched 44222 STK contracts (9 pages)
+[pid:17236] 2026-08-19T12:55:12.188585Z  INFO shioaji::api::api_v1::contracts::api: Fetched 2578 FUT contracts (1 pages)
+[pid:17236] 2026-08-19T12:55:13.473998Z  INFO shioaji::api::api_v1::contracts::api: Fetched 9413 OPT contracts (2 pages)
+[pid:17236] 2026-08-19T12:55:13.502320Z  INFO _core::api::auth::login: Loaded 56340 contracts after login
+[pid:17236] 2026-08-20T14:47:07.345370Z  INFO shioaji::api::session: Received 401, proactively disconnecting Solace session to align with canonical shioaji
+[pid:17236] 2026-08-21T00:50:00.754917Z  INFO shioaji::api: msg receiver error: Closed
+[pid:17236] 2026-08-21T00:50:00.755156Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:10788] 2026-08-21T00:50:25.415112Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:10788] 2026-08-21T00:50:25.643337Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:10788] 2026-08-21T00:50:25.655066Z  INFO shioaji::api::api_v1::contracts::cache: Removing old cache file: C:\Users\User\.shioaji\contracts-1.5.3-FUT-TW.parquet
+[pid:10788] 2026-08-21T00:50:25.655299Z  INFO shioaji::api::api_v1::contracts::cache: Removing old cache file: C:\Users\User\.shioaji\contracts-1.5.3-FUT-TW.parquet.lock
+[pid:10788] 2026-08-21T00:50:25.655551Z  INFO shioaji::api::api_v1::contracts::cache: Removing old cache file: C:\Users\User\.shioaji\contracts-1.5.3-IND-TW.parquet
+[pid:10788] 2026-08-21T00:50:25.655692Z  INFO shioaji::api::api_v1::contracts::cache: Removing old cache file: C:\Users\User\.shioaji\contracts-1.5.3-IND-TW.parquet.lock
+[pid:10788] 2026-08-21T00:50:25.655859Z  INFO shioaji::api::api_v1::contracts::cache: Removing old cache file: C:\Users\User\.shioaji\contracts-1.5.3-OPT-TW.parquet
+[pid:10788] 2026-08-21T00:50:25.656018Z  INFO shioaji::api::api_v1::contracts::cache: Removing old cache file: C:\Users\User\.shioaji\contracts-1.5.3-OPT-TW.parquet.lock
+[pid:10788] 2026-08-21T00:50:25.661247Z  INFO shioaji::api::api_v1::contracts::cache: Removing old cache file: C:\Users\User\.shioaji\contracts-1.5.3-STK-TW.parquet
+[pid:10788] 2026-08-21T00:50:25.661442Z  INFO shioaji::api::api_v1::contracts::cache: Removing old cache file: C:\Users\User\.shioaji\contracts-1.5.3-STK-TW.parquet.lock
+[pid:10788] 2026-08-21T00:50:26.057719Z  INFO shioaji::api::api_v1::contracts::api: Fetched 127 IND contracts (1 pages)
+[pid:10788] 2026-08-21T00:50:35.322219Z  INFO shioaji::api::api_v1::contracts::api: Fetched 44659 STK contracts (9 pages)
+[pid:10788] 2026-08-21T00:50:35.815366Z  INFO shioaji::api::api_v1::contracts::api: Fetched 2580 FUT contracts (1 pages)
+[pid:10788] 2026-08-21T00:50:37.280143Z  INFO shioaji::api::api_v1::contracts::api: Fetched 8586 OPT contracts (2 pages)
+[pid:10788] 2026-08-21T00:50:37.301518Z  INFO _core::api::auth::login: Loaded 55952 contracts after login
+[pid:8072] 2026-08-24T00:07:29.560215Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:8072] 2026-08-24T00:07:29.794562Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:8072] 2026-08-24T00:07:29.835142Z  INFO shioaji::api::api_v1::contracts::api: Fetched 127 IND contracts (1 pages)
+[pid:8072] 2026-08-24T00:07:35.106959Z  INFO shioaji::api::api_v1::contracts::api: Fetched 44980 STK contracts (9 pages)
+[pid:8072] 2026-08-24T00:07:35.488182Z  INFO shioaji::api::api_v1::contracts::api: Fetched 2615 FUT contracts (1 pages)
+[pid:8072] 2026-08-24T00:07:36.573424Z  INFO shioaji::api::api_v1::contracts::api: Fetched 8348 OPT contracts (2 pages)
+[pid:8072] 2026-08-24T00:07:36.593808Z  INFO _core::api::auth::login: Loaded 56070 contracts after login
+[pid:6228] 2026-08-25T18:44:19.736261Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:6228] 2026-08-25T18:44:20.269087Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:6228] 2026-08-25T18:44:20.302693Z  INFO shioaji::api::api_v1::contracts::api: Fetched 127 IND contracts (1 pages)
+[pid:6228] 2026-08-25T18:44:25.345352Z  INFO shioaji::api::api_v1::contracts::api: Fetched 44811 STK contracts (9 pages)
+[pid:6228] 2026-08-25T18:44:25.689599Z  INFO shioaji::api::api_v1::contracts::api: Fetched 2589 FUT contracts (1 pages)
+[pid:6228] 2026-08-25T18:44:26.768085Z  INFO shioaji::api::api_v1::contracts::api: Fetched 8412 OPT contracts (2 pages)
+[pid:6228] 2026-08-25T18:44:26.791482Z  INFO _core::api::auth::login: Loaded 55939 contracts after login
+[pid:6228] 2026-08-26T19:18:05.387818Z  INFO shioaji::api::session: Received 401, proactively disconnecting Solace session to align with canonical shioaji
+[pid:6228] 2026-08-27T18:03:14.125506Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:6228] 2026-08-27T18:03:14.130316Z  INFO shioaji::api: msg receiver error: Closed
+[pid:9436] 2026-08-27T18:03:22.156258Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:9436] 2026-08-27T18:03:22.442047Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:9436] 2026-08-27T18:03:22.476211Z  INFO shioaji::api::api_v1::contracts::api: Fetched 127 IND contracts (1 pages)
+[pid:9436] 2026-08-27T18:03:27.752963Z  INFO shioaji::api::api_v1::contracts::api: Fetched 45078 STK contracts (10 pages)
+[pid:9436] 2026-08-27T18:03:28.185386Z  INFO shioaji::api::api_v1::contracts::api: Fetched 2591 FUT contracts (1 pages)
+[pid:9436] 2026-08-27T18:03:29.201310Z  INFO shioaji::api::api_v1::contracts::api: Fetched 8550 OPT contracts (2 pages)
+[pid:9436] 2026-08-27T18:03:29.224879Z  INFO _core::api::auth::login: Loaded 56346 contracts after login
+[pid:6000] 2026-08-27T18:26:38.773460Z  INFO shioaji::api::api_v1::auth::token_login: Found cached token from slot 1, verifying...
+[pid:6000] 2026-08-27T18:26:38.820372Z  INFO shioaji::api::api_v1::auth::token_login: Cached token is valid, using it
+[pid:6000] 2026-08-27T18:26:38.872454Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:6000] 2026-08-27T18:26:38.885651Z  INFO shioaji::api::api_v1::contracts::api: Loaded 45078 STK contracts from cache
+[pid:6000] 2026-08-27T18:26:38.895931Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2591 FUT contracts from cache
+[pid:6000] 2026-08-27T18:26:38.905201Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8550 OPT contracts from cache
+[pid:6000] 2026-08-27T18:26:38.905270Z  INFO _core::api::auth::login: Loaded 56346 contracts after login
+[pid:6000] 2026-08-28T18:43:15.059136Z  INFO shioaji::api::session: Received 401, proactively disconnecting Solace session to align with canonical shioaji
+[pid:9196] 2026-09-04T00:57:45.563570Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:9196] 2026-09-04T00:57:45.782045Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 2
+[pid:9196] 2026-09-04T00:57:45.947944Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:9196] 2026-09-04T00:57:45.955837Z  INFO shioaji::api::api_v1::contracts::api: Loaded 46524 STK contracts from cache
+[pid:9196] 2026-09-04T00:57:45.961481Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2646 FUT contracts from cache
+[pid:9196] 2026-09-04T00:57:45.967114Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8862 OPT contracts from cache
+[pid:9196] 2026-09-04T00:57:45.967184Z  INFO _core::api::auth::login: Loaded 58159 contracts after login
+[pid:9196] 2026-09-05T02:05:35.324406Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:9196] 2026-09-05T02:05:35.326021Z  INFO shioaji::api: msg receiver error: Closed
+[pid:18820] 2026-09-07T00:30:41.447734Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:18820] 2026-09-07T00:30:41.695019Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:18820] 2026-09-07T00:30:49.199841Z  INFO shioaji::api::api_v1::contracts::api: Fetched 127 IND contracts (1 pages)
+[pid:18820] 2026-09-07T00:31:11.705245Z  WARN _core::types::contract_detail: Timed out waiting for contracts to load (30s)
+[pid:18820] 2026-09-07T00:31:11.717379Z  INFO _core::api::auth::login: Contract loading cancelled by shutdown
+[pid:18820] 2026-09-07T00:31:11.762852Z  INFO shioaji::api::token_pool: Successfully released token slot 1 via temporary runtime
+[pid:5588] 2026-09-07T08:19:10.746076Z  INFO shioaji::api::api_v1::auth::token_login: Found cached token from slot 1, verifying...
+[pid:5588] 2026-09-07T08:19:10.792311Z  INFO shioaji::api::api_v1::auth::token_login: Cached token is valid, using it
+[pid:5588] 2026-09-07T08:19:10.797748Z  INFO shioaji::api::api_v1::contracts::cache: Removing old cache file: C:\Users\User\.shioaji\contracts-1.5.2-FUT-TW.parquet.lock
+[pid:5588] 2026-09-07T08:19:10.798239Z  INFO shioaji::api::api_v1::contracts::cache: Removing old cache file: C:\Users\User\.shioaji\contracts-1.5.2-IND-TW.parquet.lock
+[pid:5588] 2026-09-07T08:19:10.798433Z  INFO shioaji::api::api_v1::contracts::cache: Removing old cache file: C:\Users\User\.shioaji\contracts-1.5.2-OPT-TW.parquet.lock
+[pid:5588] 2026-09-07T08:19:10.799124Z  INFO shioaji::api::api_v1::contracts::cache: Removing old cache file: C:\Users\User\.shioaji\contracts-1.5.2-STK-TW.parquet.lock
+[pid:5588] 2026-09-07T08:19:10.819657Z  INFO shioaji::api::api_v1::contracts::api: Fetched 127 IND contracts (1 pages)
+[pid:5588] 2026-09-07T08:19:16.121465Z  INFO shioaji::api::api_v1::contracts::api: Fetched 46631 STK contracts (10 pages)
+[pid:5588] 2026-09-07T08:19:16.492394Z  INFO shioaji::api::api_v1::contracts::api: Fetched 2620 FUT contracts (1 pages)
+[pid:5588] 2026-09-07T08:19:17.668182Z  INFO shioaji::api::api_v1::contracts::api: Fetched 8608 OPT contracts (2 pages)
+[pid:5588] 2026-09-07T08:19:17.701097Z  INFO _core::api::auth::login: Loaded 57986 contracts after login
+[pid:5588] 2026-09-07T08:19:17.797215Z  INFO shioaji::api::token_pool: Successfully released token slot 1 via temporary runtime
+[pid:8020] 2026-09-07T08:29:22.945289Z  INFO shioaji::api::api_v1::auth::token_login: Found cached token from slot 1, verifying...
+[pid:8020] 2026-09-07T08:29:22.988880Z  INFO shioaji::api::api_v1::auth::token_login: Cached token is valid, using it
+[pid:8020] 2026-09-07T08:29:23.024179Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:8020] 2026-09-07T08:29:23.032691Z  INFO shioaji::api::api_v1::contracts::api: Loaded 46631 STK contracts from cache
+[pid:8020] 2026-09-07T08:29:23.038458Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2620 FUT contracts from cache
+[pid:8020] 2026-09-07T08:29:23.043571Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8608 OPT contracts from cache
+[pid:8020] 2026-09-07T08:29:23.043635Z  INFO _core::api::auth::login: Loaded 57986 contracts after login
+[pid:8020] 2026-09-07T08:29:23.121071Z  INFO shioaji::api::token_pool: Successfully released token slot 1 via temporary runtime
+[pid:19288] 2026-09-07T20:39:10.485489Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:19288] 2026-09-07T20:39:10.749439Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:19288] 2026-09-07T20:39:10.808585Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:19288] 2026-09-07T20:39:10.820167Z  INFO shioaji::api::api_v1::contracts::api: Loaded 46631 STK contracts from cache
+[pid:19288] 2026-09-07T20:39:10.830258Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2620 FUT contracts from cache
+[pid:19288] 2026-09-07T20:39:10.837262Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8608 OPT contracts from cache
+[pid:19288] 2026-09-07T20:39:10.837333Z  INFO _core::api::auth::login: Loaded 57986 contracts after login
+[pid:4976] 2026-09-08T00:52:37.802880Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:4976] 2026-09-08T00:52:38.082225Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 3
+[pid:4976] 2026-09-08T00:52:38.128942Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:4976] 2026-09-08T00:52:38.136780Z  INFO shioaji::api::api_v1::contracts::api: Loaded 46528 STK contracts from cache
+[pid:4976] 2026-09-08T00:52:38.142842Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2646 FUT contracts from cache
+[pid:4976] 2026-09-08T00:52:38.148377Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8792 OPT contracts from cache
+[pid:4976] 2026-09-08T00:52:38.148448Z  INFO _core::api::auth::login: Loaded 58093 contracts after login
+[pid:4976] 2026-09-08T20:32:10.797486Z  INFO shioaji::api::token_pool: Removed invalid token from slot 3
+[pid:4976] 2026-09-08T20:32:10.833275Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:4976] 2026-09-08T20:32:10.833642Z  INFO shioaji::api: msg receiver error: Closed
+[pid:2608] 2026-09-09T01:09:43.995818Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:2608] 2026-09-09T01:09:44.226800Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 3
+[pid:2608] 2026-09-09T01:09:44.264122Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:2608] 2026-09-09T01:09:44.272581Z  INFO shioaji::api::api_v1::contracts::api: Loaded 46690 STK contracts from cache
+[pid:2608] 2026-09-09T01:09:44.277652Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2654 FUT contracts from cache
+[pid:2608] 2026-09-09T01:09:44.283139Z  INFO shioaji::api::api_v1::contracts::api: Loaded 9302 OPT contracts from cache
+[pid:2608] 2026-09-09T01:09:44.283201Z  INFO _core::api::auth::login: Loaded 58773 contracts after login
+[pid:2608] 2026-09-09T23:24:46.613998Z  INFO shioaji::api::token_pool: Removed invalid token from slot 3
+[pid:2608] 2026-09-09T23:24:46.621313Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:2608] 2026-09-09T23:24:46.621887Z  INFO shioaji::api: msg receiver error: Closed
+[pid:7840] 2026-09-09T23:24:52.699980Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:7840] 2026-09-09T23:24:52.809715Z  INFO shioaji::api: msg receiver error: Closed
+[pid:7840] 2026-09-09T23:24:52.809733Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:5872] 2026-09-09T23:25:08.464581Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:5872] 2026-09-09T23:25:08.553449Z  INFO shioaji::api: msg receiver error: Closed
+[pid:5872] 2026-09-09T23:25:08.553475Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:11328] 2026-09-09T23:25:55.225472Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:11328] 2026-09-09T23:25:55.422136Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 2
+[pid:11328] 2026-09-09T23:25:55.461027Z  INFO shioaji::api::api_v1::contracts::api: Fetched 127 IND contracts (1 pages)
+[pid:11328] 2026-09-09T23:26:00.380431Z  INFO shioaji::api::api_v1::contracts::api: Fetched 46690 STK contracts (10 pages)
+[pid:11328] 2026-09-09T23:26:00.724841Z  INFO shioaji::api::api_v1::contracts::api: Fetched 2627 FUT contracts (1 pages)
+[pid:11328] 2026-09-09T23:26:01.995374Z  INFO shioaji::api::api_v1::contracts::api: Fetched 9302 OPT contracts (2 pages)
+[pid:11328] 2026-09-09T23:26:02.023553Z  INFO _core::api::auth::login: Loaded 58746 contracts after login
+[pid:11328] 2026-09-11T00:46:06.378368Z  INFO shioaji::api::session: Received 401, proactively disconnecting Solace session to align with canonical shioaji
+[pid:11328] 2026-09-11T19:07:38.986522Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:11328] 2026-09-11T19:07:38.986998Z  INFO shioaji::api: msg receiver error: Closed
+[pid:3000] 2026-09-11T19:07:50.721878Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:3000] 2026-09-11T19:07:51.072542Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 2
+[pid:3000] 2026-09-11T19:07:51.109467Z  INFO shioaji::api::api_v1::contracts::api: Fetched 127 IND contracts (1 pages)
+[pid:3000] 2026-09-11T19:07:56.452487Z  INFO shioaji::api::api_v1::contracts::api: Fetched 47101 STK contracts (10 pages)
+[pid:3000] 2026-09-11T19:07:56.828761Z  INFO shioaji::api::api_v1::contracts::api: Fetched 2626 FUT contracts (1 pages)
+[pid:3000] 2026-09-11T19:07:57.915193Z  INFO shioaji::api::api_v1::contracts::api: Fetched 8950 OPT contracts (2 pages)
+[pid:3000] 2026-09-11T19:07:57.936668Z  INFO _core::api::auth::login: Loaded 58804 contracts after login
+[pid:3000] 2026-09-11T22:15:31.582091Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:3000] 2026-09-11T22:15:31.582779Z  INFO shioaji::api: msg receiver error: Closed
+[pid:15108] 2026-09-14T00:56:20.514507Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:15108] 2026-09-14T00:56:20.689077Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 2
+[pid:15108] 2026-09-14T00:56:20.731562Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:15108] 2026-09-14T00:56:20.740320Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47358 STK contracts from cache
+[pid:15108] 2026-09-14T00:56:20.746440Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2648 FUT contracts from cache
+[pid:15108] 2026-09-14T00:56:20.751870Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8708 OPT contracts from cache
+[pid:15108] 2026-09-14T00:56:20.751932Z  INFO _core::api::auth::login: Loaded 58841 contracts after login
+[pid:15108] 2026-09-14T17:22:38.162543Z  INFO shioaji::api::token_pool: Removed invalid token from slot 2
+[pid:15108] 2026-09-14T17:22:38.193408Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:15108] 2026-09-14T17:22:38.193989Z  INFO shioaji::api: msg receiver error: Closed
+[pid:15108] 2026-09-14T17:22:38.862152Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:15108] 2026-09-14T17:22:39.310814Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:15108] 2026-09-14T17:22:39.344114Z  INFO shioaji::api::api_v1::contracts::api: Fetched 127 IND contracts (1 pages)
+[pid:15108] 2026-09-14T17:22:44.845244Z  INFO shioaji::api::api_v1::contracts::api: Fetched 47358 STK contracts (10 pages)
+[pid:15108] 2026-09-14T17:22:45.214807Z  INFO shioaji::api::api_v1::contracts::api: Fetched 2624 FUT contracts (1 pages)
+[pid:15108] 2026-09-14T17:22:46.416448Z  INFO shioaji::api::api_v1::contracts::api: Fetched 8708 OPT contracts (2 pages)
+[pid:15108] 2026-09-14T17:22:46.442711Z  INFO _core::api::auth::login: Loaded 58817 contracts after login
+[pid:15108] 2026-09-14T17:38:54.172495Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:15108] 2026-09-14T17:38:54.175417Z  INFO shioaji::api: msg receiver error: Closed
+[pid:15108] 2026-09-14T17:38:54.175432Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:15108] 2026-09-14T17:38:54.832596Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:15108] 2026-09-14T17:38:55.122107Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:15108] 2026-09-14T17:38:55.138212Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:15108] 2026-09-14T17:38:55.149068Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47358 STK contracts from cache
+[pid:15108] 2026-09-14T17:38:55.155447Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2624 FUT contracts from cache
+[pid:15108] 2026-09-14T17:38:55.162851Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8708 OPT contracts from cache
+[pid:15108] 2026-09-14T17:38:55.162919Z  INFO _core::api::auth::login: Loaded 58817 contracts after login
+[pid:15108] 2026-09-14T17:51:31.779953Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:15108] 2026-09-14T17:51:31.782765Z  INFO shioaji::api: msg receiver error: Closed
+[pid:15108] 2026-09-14T17:51:31.782809Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:15108] 2026-09-14T17:51:32.447348Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:15108] 2026-09-14T17:51:32.778578Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:15108] 2026-09-14T17:51:32.788775Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:15108] 2026-09-14T17:51:32.794055Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47358 STK contracts from cache
+[pid:15108] 2026-09-14T17:51:32.796694Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2624 FUT contracts from cache
+[pid:15108] 2026-09-14T17:51:32.799711Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8708 OPT contracts from cache
+[pid:15108] 2026-09-14T17:51:32.799795Z  INFO _core::api::auth::login: Loaded 58817 contracts after login
+[pid:15108] 2026-09-14T18:44:15.406040Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:15108] 2026-09-14T18:44:15.413734Z  INFO shioaji::api: msg receiver error: Closed
+[pid:15108] 2026-09-14T18:44:15.413776Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:15108] 2026-09-14T18:44:16.068985Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:15108] 2026-09-14T18:44:16.337366Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:15108] 2026-09-14T18:44:16.353267Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:15108] 2026-09-14T18:44:16.362046Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47358 STK contracts from cache
+[pid:15108] 2026-09-14T18:44:16.367293Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2624 FUT contracts from cache
+[pid:15108] 2026-09-14T18:44:16.373659Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8708 OPT contracts from cache
+[pid:15108] 2026-09-14T18:44:16.373726Z  INFO _core::api::auth::login: Loaded 58817 contracts after login
+[pid:15108] 2026-09-14T19:18:19.498768Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:15108] 2026-09-14T19:18:19.507000Z  INFO shioaji::api: msg receiver error: Closed
+[pid:15108] 2026-09-14T19:18:19.507036Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:15108] 2026-09-14T19:18:20.167015Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:15108] 2026-09-14T19:18:20.357916Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:15108] 2026-09-14T19:18:20.375770Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:15108] 2026-09-14T19:18:20.385271Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47358 STK contracts from cache
+[pid:15108] 2026-09-14T19:18:20.387299Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2624 FUT contracts from cache
+[pid:15108] 2026-09-14T19:18:20.390125Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8708 OPT contracts from cache
+[pid:15108] 2026-09-14T19:18:20.390174Z  INFO _core::api::auth::login: Loaded 58817 contracts after login
+[pid:15108] 2026-09-14T19:30:03.968057Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:15108] 2026-09-14T19:30:03.971044Z  INFO shioaji::api: msg receiver error: Closed
+[pid:15108] 2026-09-14T19:30:03.971073Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:15108] 2026-09-14T19:30:08.988281Z ERROR shioaji::utils: get site info failed 0 time, error: error sending request for url (https://sinotrade.gitlab.io/control/site/prod), retrying...
+[pid:15108] 2026-09-14T19:30:09.327847Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:15108] 2026-09-14T19:30:09.514280Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:15108] 2026-09-14T19:30:09.524157Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:15108] 2026-09-14T19:30:09.528408Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47358 STK contracts from cache
+[pid:15108] 2026-09-14T19:30:09.529603Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2624 FUT contracts from cache
+[pid:15108] 2026-09-14T19:30:09.531067Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8708 OPT contracts from cache
+[pid:15108] 2026-09-14T19:30:09.531123Z  INFO _core::api::auth::login: Loaded 58817 contracts after login
+[pid:15108] 2026-09-14T19:32:56.933961Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:15108] 2026-09-14T19:32:56.940192Z  INFO shioaji::api: msg receiver error: Closed
+[pid:15108] 2026-09-14T19:32:56.940216Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:15108] 2026-09-14T19:32:57.611192Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:15108] 2026-09-14T19:32:57.771188Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:15108] 2026-09-14T19:32:57.782409Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:15108] 2026-09-14T19:32:57.789685Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47358 STK contracts from cache
+[pid:15108] 2026-09-14T19:32:57.791664Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2624 FUT contracts from cache
+[pid:15108] 2026-09-14T19:32:57.793377Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8708 OPT contracts from cache
+[pid:15108] 2026-09-14T19:32:57.793439Z  INFO _core::api::auth::login: Loaded 58817 contracts after login
+[pid:15108] 2026-09-14T19:38:26.229138Z  INFO shioaji::api: msg receiver error: Closed
+[pid:15108] 2026-09-14T19:38:26.229223Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:15108] 2026-09-14T19:38:26.896802Z  INFO shioaji::api::api_v1::auth::token_login: Found cached token from slot 1, verifying...
+[pid:15108] 2026-09-14T19:38:26.944181Z  INFO shioaji::api::api_v1::auth::token_login: Cached token is valid, using it
+[pid:15108] 2026-09-14T19:38:26.946782Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:15108] 2026-09-14T19:38:26.953037Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47358 STK contracts from cache
+[pid:15108] 2026-09-14T19:38:26.954179Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2624 FUT contracts from cache
+[pid:15108] 2026-09-14T19:38:26.955742Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8708 OPT contracts from cache
+[pid:15108] 2026-09-14T19:38:26.955792Z  INFO _core::api::auth::login: Loaded 58817 contracts after login
+[pid:15108] 2026-09-14T20:22:48.281727Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:15108] 2026-09-14T20:22:48.285171Z  INFO shioaji::api: msg receiver error: Closed
+[pid:15108] 2026-09-14T20:22:48.285207Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:15108] 2026-09-14T20:22:48.962621Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:15108] 2026-09-14T20:22:49.188152Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:15108] 2026-09-14T20:22:49.204637Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:15108] 2026-09-14T20:22:49.210737Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47358 STK contracts from cache
+[pid:15108] 2026-09-14T20:22:49.212025Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2624 FUT contracts from cache
+[pid:15108] 2026-09-14T20:22:49.213753Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8708 OPT contracts from cache
+[pid:15108] 2026-09-14T20:22:49.213804Z  INFO _core::api::auth::login: Loaded 58817 contracts after login
+[pid:15108] 2026-09-14T20:24:34.612263Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:15108] 2026-09-14T20:24:34.625641Z  INFO shioaji::api: msg receiver error: Closed
+[pid:15108] 2026-09-14T20:24:34.625720Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:15108] 2026-09-14T20:24:35.277762Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:15108] 2026-09-14T20:24:35.454860Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:15108] 2026-09-14T20:24:35.464815Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:15108] 2026-09-14T20:24:35.470614Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47358 STK contracts from cache
+[pid:15108] 2026-09-14T20:24:35.471839Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2624 FUT contracts from cache
+[pid:15108] 2026-09-14T20:24:35.473262Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8708 OPT contracts from cache
+[pid:15108] 2026-09-14T20:24:35.473306Z  INFO _core::api::auth::login: Loaded 58817 contracts after login
+[pid:15108] 2026-09-14T20:27:17.829959Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:15108] 2026-09-14T20:27:17.833537Z  INFO shioaji::api: msg receiver error: Closed
+[pid:15108] 2026-09-14T20:27:17.833579Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:15108] 2026-09-14T20:27:18.483431Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:15108] 2026-09-14T20:27:18.669663Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:15108] 2026-09-14T20:27:18.687224Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:15108] 2026-09-14T20:27:18.693138Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47358 STK contracts from cache
+[pid:15108] 2026-09-14T20:27:18.694661Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2624 FUT contracts from cache
+[pid:15108] 2026-09-14T20:27:18.696156Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8708 OPT contracts from cache
+[pid:15108] 2026-09-14T20:27:18.696206Z  INFO _core::api::auth::login: Loaded 58817 contracts after login
+[pid:15108] 2026-09-15T10:39:19.405035Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:15108] 2026-09-15T10:39:19.413251Z  INFO shioaji::api: msg receiver error: Closed
+[pid:15108] 2026-09-15T10:39:19.413269Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:15108] 2026-09-15T10:39:20.092025Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:15108] 2026-09-15T10:39:20.229157Z  INFO shioaji::api: msg receiver error: Closed
+[pid:15108] 2026-09-15T10:39:20.229206Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:15108] 2026-09-15T10:39:50.910753Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:15108] 2026-09-15T10:39:51.157241Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:15108] 2026-09-15T10:39:51.186375Z  INFO shioaji::api::api_v1::contracts::api: Fetched 127 IND contracts (1 pages)
+[pid:15108] 2026-09-15T10:39:56.621907Z  INFO shioaji::api::api_v1::contracts::api: Fetched 47339 STK contracts (10 pages)
+[pid:15108] 2026-09-15T10:39:57.046165Z  INFO shioaji::api::api_v1::contracts::api: Fetched 2624 FUT contracts (1 pages)
+[pid:15108] 2026-09-15T10:39:58.226051Z  INFO shioaji::api::api_v1::contracts::api: Fetched 8776 OPT contracts (2 pages)
+[pid:15108] 2026-09-15T10:39:58.247684Z  INFO _core::api::auth::login: Loaded 58866 contracts after login
+[pid:15108] 2026-09-15T11:47:02.084052Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:15108] 2026-09-15T11:47:02.095720Z  INFO shioaji::api: msg receiver error: Closed
+[pid:15108] 2026-09-15T11:47:02.095747Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:15108] 2026-09-15T11:47:02.771736Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:15108] 2026-09-15T11:47:03.003563Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:15108] 2026-09-15T11:47:03.018010Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:15108] 2026-09-15T11:47:03.027736Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47339 STK contracts from cache
+[pid:15108] 2026-09-15T11:47:03.032825Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2624 FUT contracts from cache
+[pid:15108] 2026-09-15T11:47:03.038428Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8776 OPT contracts from cache
+[pid:15108] 2026-09-15T11:47:03.038486Z  INFO _core::api::auth::login: Loaded 58866 contracts after login
+[pid:15108] 2026-09-15T17:38:46.313757Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:15108] 2026-09-15T17:38:46.317628Z  INFO shioaji::api: msg receiver error: Closed
+[pid:15108] 2026-09-15T17:38:46.317692Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:15108] 2026-09-15T17:38:47.107244Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:15108] 2026-09-15T17:38:47.243213Z  INFO shioaji::api: msg receiver error: Closed
+[pid:15108] 2026-09-15T17:38:47.243233Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:15108] 2026-09-15T17:39:16.898040Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:15108] 2026-09-15T17:39:16.982569Z  INFO shioaji::api: msg receiver error: Closed
+[pid:15108] 2026-09-15T17:39:16.982574Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:15108] 2026-09-15T17:40:17.641917Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:15108] 2026-09-15T17:40:17.721570Z  INFO shioaji::api: msg receiver error: Closed
+[pid:15108] 2026-09-15T17:40:17.721599Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:15108] 2026-09-15T17:41:48.404300Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:15108] 2026-09-15T17:41:48.487134Z  INFO shioaji::api: msg receiver error: Closed
+[pid:15108] 2026-09-15T17:41:48.487137Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:15108] 2026-09-15T17:43:49.187878Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:15108] 2026-09-15T17:43:49.263585Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:15108] 2026-09-15T17:43:49.263584Z  INFO shioaji::api: msg receiver error: Closed
+[pid:15108] 2026-09-15T17:46:19.968951Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:15108] 2026-09-15T17:46:20.074736Z  INFO shioaji::api: msg receiver error: Closed
+[pid:15108] 2026-09-15T17:46:20.074748Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:15108] 2026-09-15T17:49:20.791882Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:15108] 2026-09-15T17:49:20.878978Z  INFO shioaji::api: msg receiver error: Closed
+[pid:15108] 2026-09-15T17:49:20.878988Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:15108] 2026-09-15T17:52:21.594899Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:15108] 2026-09-15T17:52:21.686146Z  INFO shioaji::api: msg receiver error: Closed
+[pid:15108] 2026-09-15T17:52:21.686155Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:15108] 2026-09-15T17:55:22.408451Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:15108] 2026-09-15T17:55:22.485155Z  INFO shioaji::api: msg receiver error: Closed
+[pid:15108] 2026-09-15T17:55:22.485185Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:15108] 2026-09-15T17:58:23.185915Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:15108] 2026-09-15T17:58:23.293625Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:15108] 2026-09-15T17:58:23.293622Z  INFO shioaji::api: msg receiver error: Closed
+[pid:15108] 2026-09-15T18:01:24.051961Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:15108] 2026-09-15T18:01:24.137341Z  INFO shioaji::api: msg receiver error: Closed
+[pid:15108] 2026-09-15T18:01:24.137365Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:15108] 2026-09-15T18:04:24.851576Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:15108] 2026-09-15T18:04:24.972427Z  INFO shioaji::api: msg receiver error: Closed
+[pid:15108] 2026-09-15T18:04:24.972446Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:15108] 2026-09-15T18:07:25.693540Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:15108] 2026-09-15T18:07:25.768596Z  INFO shioaji::api: msg receiver error: Closed
+[pid:15108] 2026-09-15T18:07:25.768626Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:5652] 2026-09-15T18:09:54.906629Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:5652] 2026-09-15T18:09:55.005832Z  INFO shioaji::api: msg receiver error: Closed
+[pid:5652] 2026-09-15T18:09:55.005856Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:12140] 2026-09-16T00:56:21.773677Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:12140] 2026-09-16T00:56:21.863874Z  INFO shioaji::api: msg receiver error: Closed
+[pid:12140] 2026-09-16T00:56:21.863961Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:3544] 2026-09-16T01:42:31.741978Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:3544] 2026-09-16T01:42:32.170364Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:3544] 2026-09-16T01:42:32.188022Z  INFO _core::api::auth::login: Contract loading cancelled by shutdown
+[pid:3544] 2026-09-16T01:42:32.207543Z  INFO _core::api::stream::handlers::bidask_fop: BidAsk FOP receiver disconnected
+[pid:3544] 2026-09-16T01:42:32.207549Z  INFO _core::api::stream::handlers::quote_stk: Quote STK receiver disconnected
+[pid:3544] 2026-09-16T01:42:32.207569Z  INFO _core::api::stream::handlers::quote_fop: Quote FOP receiver disconnected
+[pid:3544] 2026-09-16T01:42:32.207967Z  INFO _core::api::stream::handlers::quote: Quote receiver disconnected
+[pid:3544] 2026-09-16T01:42:32.207946Z  INFO _core::api::stream::handlers::tick_fop: Tick FOP receiver disconnected
+[pid:3544] 2026-09-16T01:42:32.208058Z  INFO _core::api::stream::handlers::tick_stk: Tick STK receiver disconnected
+[pid:3544] 2026-09-16T01:42:32.207962Z  INFO _core::api::stream::handlers::contract_event: Contract event receiver disconnected
+[pid:3544] 2026-09-16T01:42:32.207980Z  INFO _core::api::stream::handlers::bidask_stk: BidAsk STK receiver disconnected
+[pid:3544] 2026-09-16T01:42:32.213253Z  INFO _core::api::stream::handlers::order: Order event receiver disconnected
+[pid:14036] 2026-09-16T01:45:00.963976Z  INFO shioaji::api::api_v1::auth::token_login: Found cached token from slot 1, verifying...
+[pid:14036] 2026-09-16T01:45:01.012492Z  INFO shioaji::api::api_v1::auth::token_login: Cached token is valid, using it
+[pid:14036] 2026-09-16T01:45:01.040983Z  INFO shioaji::api::api_v1::contracts::api: Fetched 127 IND contracts (1 pages)
+[pid:14036] 2026-09-16T01:45:07.157545Z  INFO shioaji::api::api_v1::contracts::api: Fetched 47579 STK contracts (10 pages)
+[pid:14036] 2026-09-16T01:45:07.548967Z  INFO shioaji::api::api_v1::contracts::api: Fetched 2650 FUT contracts (1 pages)
+[pid:14036] 2026-09-16T01:45:08.736821Z  INFO shioaji::api::api_v1::contracts::api: Fetched 9380 OPT contracts (2 pages)
+[pid:14036] 2026-09-16T01:45:08.759235Z  INFO _core::api::auth::login: Loaded 59736 contracts after login
+[pid:14036] 2026-09-16T05:32:04.342423Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:14036] 2026-09-16T05:32:04.350058Z  INFO shioaji::api: msg receiver error: Closed
+[pid:14036] 2026-09-16T05:32:04.350095Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:14036] 2026-09-16T05:32:05.024226Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:14036] 2026-09-16T05:32:05.224620Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:14036] 2026-09-16T05:32:05.259218Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:14036] 2026-09-16T05:32:05.266895Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47579 STK contracts from cache
+[pid:14036] 2026-09-16T05:32:05.272270Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2650 FUT contracts from cache
+[pid:14036] 2026-09-16T05:32:05.277435Z  INFO shioaji::api::api_v1::contracts::api: Loaded 9380 OPT contracts from cache
+[pid:14036] 2026-09-16T05:32:05.277492Z  INFO _core::api::auth::login: Loaded 59736 contracts after login
+[pid:14036] 2026-09-16T05:33:35.649925Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:14036] 2026-09-16T05:33:35.656212Z  INFO shioaji::api: msg receiver error: Closed
+[pid:14036] 2026-09-16T05:33:35.656234Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:14036] 2026-09-16T05:33:36.309245Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:14036] 2026-09-16T05:33:36.717099Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:14036] 2026-09-16T05:33:36.730740Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:14036] 2026-09-16T05:33:36.735425Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47579 STK contracts from cache
+[pid:14036] 2026-09-16T05:33:36.736686Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2650 FUT contracts from cache
+[pid:14036] 2026-09-16T05:33:36.738677Z  INFO shioaji::api::api_v1::contracts::api: Loaded 9380 OPT contracts from cache
+[pid:14036] 2026-09-16T05:33:36.738753Z  INFO _core::api::auth::login: Loaded 59736 contracts after login
+[pid:14036] 2026-09-16T05:35:07.112626Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:14036] 2026-09-16T05:35:07.116031Z  INFO shioaji::api: msg receiver error: Closed
+[pid:14036] 2026-09-16T05:35:07.116077Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:14036] 2026-09-16T05:35:07.769647Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:14036] 2026-09-16T05:35:07.951195Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:14036] 2026-09-16T05:35:07.960214Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:14036] 2026-09-16T05:35:07.965301Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47579 STK contracts from cache
+[pid:14036] 2026-09-16T05:35:07.966553Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2650 FUT contracts from cache
+[pid:14036] 2026-09-16T05:35:07.968343Z  INFO shioaji::api::api_v1::contracts::api: Loaded 9380 OPT contracts from cache
+[pid:14036] 2026-09-16T05:35:07.968403Z  INFO _core::api::auth::login: Loaded 59736 contracts after login
+[pid:14036] 2026-09-16T05:36:38.362646Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:14036] 2026-09-16T05:36:38.365784Z  INFO shioaji::api: msg receiver error: Closed
+[pid:14036] 2026-09-16T05:36:38.365840Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:14036] 2026-09-16T05:36:39.016879Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:14036] 2026-09-16T05:36:39.944958Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:14036] 2026-09-16T05:36:39.954511Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:14036] 2026-09-16T05:36:39.960675Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47579 STK contracts from cache
+[pid:14036] 2026-09-16T05:36:39.962008Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2650 FUT contracts from cache
+[pid:14036] 2026-09-16T05:36:39.963500Z  INFO shioaji::api::api_v1::contracts::api: Loaded 9380 OPT contracts from cache
+[pid:14036] 2026-09-16T05:36:39.963556Z  INFO _core::api::auth::login: Loaded 59736 contracts after login
+[pid:14036] 2026-09-16T05:38:10.359551Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:14036] 2026-09-16T05:38:10.367343Z  INFO shioaji::api: msg receiver error: Closed
+[pid:14036] 2026-09-16T05:38:10.367394Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:14036] 2026-09-16T05:38:11.022812Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:14036] 2026-09-16T05:38:11.202468Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:14036] 2026-09-16T05:38:11.213732Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:14036] 2026-09-16T05:38:11.218449Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47579 STK contracts from cache
+[pid:14036] 2026-09-16T05:38:11.219617Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2650 FUT contracts from cache
+[pid:14036] 2026-09-16T05:38:11.221266Z  INFO shioaji::api::api_v1::contracts::api: Loaded 9380 OPT contracts from cache
+[pid:14036] 2026-09-16T05:38:11.221318Z  INFO _core::api::auth::login: Loaded 59736 contracts after login
+[pid:14036] 2026-09-16T05:39:41.604365Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:14036] 2026-09-16T05:39:41.612622Z  INFO shioaji::api: msg receiver error: Closed
+[pid:14036] 2026-09-16T05:39:41.612652Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:14036] 2026-09-16T05:39:42.249964Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:14036] 2026-09-16T05:39:42.537518Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:14036] 2026-09-16T05:39:42.547151Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:14036] 2026-09-16T05:39:42.551949Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47579 STK contracts from cache
+[pid:14036] 2026-09-16T05:39:42.553268Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2650 FUT contracts from cache
+[pid:14036] 2026-09-16T05:39:42.555206Z  INFO shioaji::api::api_v1::contracts::api: Loaded 9380 OPT contracts from cache
+[pid:14036] 2026-09-16T05:39:42.555280Z  INFO _core::api::auth::login: Loaded 59736 contracts after login
+[pid:14036] 2026-09-16T05:41:12.920397Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:14036] 2026-09-16T05:41:12.926328Z  INFO shioaji::api: msg receiver error: Closed
+[pid:14036] 2026-09-16T05:41:12.926375Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:14036] 2026-09-16T05:41:13.577789Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:14036] 2026-09-16T05:41:13.899127Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:14036] 2026-09-16T05:41:13.909106Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:14036] 2026-09-16T05:41:13.914043Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47579 STK contracts from cache
+[pid:14036] 2026-09-16T05:41:13.915306Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2650 FUT contracts from cache
+[pid:14036] 2026-09-16T05:41:13.917028Z  INFO shioaji::api::api_v1::contracts::api: Loaded 9380 OPT contracts from cache
+[pid:14036] 2026-09-16T05:41:13.917086Z  INFO _core::api::auth::login: Loaded 59736 contracts after login
+[pid:14036] 2026-09-16T05:42:44.282173Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:14036] 2026-09-16T05:42:44.290186Z  INFO shioaji::api: msg receiver error: Closed
+[pid:14036] 2026-09-16T05:42:44.290246Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:14036] 2026-09-16T05:42:44.929773Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:14036] 2026-09-16T05:42:45.178780Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:14036] 2026-09-16T05:42:45.189155Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:14036] 2026-09-16T05:42:45.193583Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47579 STK contracts from cache
+[pid:14036] 2026-09-16T05:42:45.194781Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2650 FUT contracts from cache
+[pid:14036] 2026-09-16T05:42:45.196403Z  INFO shioaji::api::api_v1::contracts::api: Loaded 9380 OPT contracts from cache
+[pid:14036] 2026-09-16T05:42:45.196469Z  INFO _core::api::auth::login: Loaded 59736 contracts after login
+[pid:14036] 2026-09-16T05:44:15.570811Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:14036] 2026-09-16T05:44:15.579002Z  INFO shioaji::api: msg receiver error: Closed
+[pid:14036] 2026-09-16T05:44:15.579057Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:14036] 2026-09-16T05:44:16.236913Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:14036] 2026-09-16T05:44:16.456970Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:14036] 2026-09-16T05:44:16.577635Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:14036] 2026-09-16T05:44:16.582152Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47579 STK contracts from cache
+[pid:14036] 2026-09-16T05:44:16.583377Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2650 FUT contracts from cache
+[pid:14036] 2026-09-16T05:44:16.585083Z  INFO shioaji::api::api_v1::contracts::api: Loaded 9380 OPT contracts from cache
+[pid:14036] 2026-09-16T05:44:16.585139Z  INFO _core::api::auth::login: Loaded 59736 contracts after login
+[pid:14036] 2026-09-16T07:00:00.909232Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:14036] 2026-09-16T07:00:00.912112Z  INFO shioaji::api: msg receiver error: Closed
+[pid:14036] 2026-09-16T07:00:00.912146Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:14036] 2026-09-16T07:00:01.570902Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:14036] 2026-09-16T07:00:01.782180Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:14036] 2026-09-16T07:00:01.810831Z  INFO shioaji::api::api_v1::contracts::api: Fetched 127 IND contracts (1 pages)
+[pid:14036] 2026-09-16T07:00:08.456451Z  INFO shioaji::api::api_v1::contracts::api: Fetched 47579 STK contracts (10 pages)
+[pid:14036] 2026-09-16T07:00:08.818251Z  INFO shioaji::api::api_v1::contracts::api: Fetched 2601 FUT contracts (1 pages)
+[pid:14036] 2026-09-16T07:00:10.094945Z  INFO shioaji::api::api_v1::contracts::api: Fetched 9380 OPT contracts (2 pages)
+[pid:14036] 2026-09-16T07:00:10.121086Z  INFO _core::api::auth::login: Loaded 59687 contracts after login
+[pid:14036] 2026-09-16T10:53:55.164230Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:14036] 2026-09-16T10:53:55.173886Z  INFO shioaji::api: msg receiver error: Closed
+[pid:14036] 2026-09-16T10:53:55.173939Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:14036] 2026-09-16T10:53:55.840899Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:14036] 2026-09-16T10:53:56.069478Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:14036] 2026-09-16T10:53:56.085760Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:14036] 2026-09-16T10:53:56.095204Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47579 STK contracts from cache
+[pid:14036] 2026-09-16T10:53:56.100187Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2601 FUT contracts from cache
+[pid:14036] 2026-09-16T10:53:56.105982Z  INFO shioaji::api::api_v1::contracts::api: Loaded 9380 OPT contracts from cache
+[pid:14036] 2026-09-16T10:53:56.106038Z  INFO _core::api::auth::login: Loaded 59687 contracts after login
+[pid:14036] 2026-09-16T20:41:21.775381Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:14036] 2026-09-16T20:41:21.826047Z  INFO shioaji::api: msg receiver error: Closed
+[pid:14036] 2026-09-16T20:41:21.826981Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:14036] 2026-09-16T20:41:22.552244Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:14036] 2026-09-16T20:41:22.819843Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:14036] 2026-09-16T20:41:22.896133Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:14036] 2026-09-16T20:41:22.907832Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47579 STK contracts from cache
+[pid:14036] 2026-09-16T20:41:22.921065Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2601 FUT contracts from cache
+[pid:14036] 2026-09-16T20:41:22.928324Z  INFO shioaji::api::api_v1::contracts::api: Loaded 9380 OPT contracts from cache
+[pid:14036] 2026-09-16T20:41:22.928400Z  INFO _core::api::auth::login: Loaded 59687 contracts after login
+[pid:27132] 2026-09-17T00:52:01.191153Z  INFO shioaji::api::api_v1::auth::token_login: Found cached token from slot 1, verifying...
+[pid:27132] 2026-09-17T00:52:01.222981Z  INFO shioaji::api::api_v1::auth::token_login: Cached token is valid, using it
+[pid:27132] 2026-09-17T00:52:01.243883Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:27132] 2026-09-17T00:52:01.255846Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47851 STK contracts from cache
+[pid:27132] 2026-09-17T00:52:01.264061Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2590 FUT contracts from cache
+[pid:27132] 2026-09-17T00:52:01.272541Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8022 OPT contracts from cache
+[pid:27132] 2026-09-17T00:52:01.272647Z  INFO _core::api::auth::login: Loaded 58590 contracts after login
+[pid:27132] 2026-09-17T08:45:11.250793Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:27132] 2026-09-17T08:45:11.258825Z  INFO shioaji::api: msg receiver error: Closed
+[pid:27132] 2026-09-17T08:45:11.258843Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:27132] 2026-09-17T08:45:11.921677Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:27132] 2026-09-17T08:45:12.709427Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:27132] 2026-09-17T08:45:12.807116Z  INFO shioaji::api::api_v1::contracts::api: Fetched 127 IND contracts (1 pages)
+[pid:27132] 2026-09-17T08:45:18.393665Z  INFO shioaji::api::api_v1::contracts::api: Fetched 47851 STK contracts (10 pages)
+[pid:27132] 2026-09-17T08:45:18.818451Z  INFO shioaji::api::api_v1::contracts::api: Fetched 2566 FUT contracts (1 pages)
+[pid:27132] 2026-09-17T08:45:19.940303Z  INFO shioaji::api::api_v1::contracts::api: Fetched 8022 OPT contracts (2 pages)
+[pid:27132] 2026-09-17T08:45:19.965081Z  INFO _core::api::auth::login: Loaded 58566 contracts after login
+[pid:27132] 2026-09-17T18:04:56.206657Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:27132] 2026-09-17T18:04:56.214471Z  INFO shioaji::api: msg receiver error: Closed
+[pid:27132] 2026-09-17T18:04:56.214478Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:27132] 2026-09-17T18:04:56.918110Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:27132] 2026-09-17T18:04:57.141782Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:27132] 2026-09-17T18:04:57.160954Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:27132] 2026-09-17T18:04:57.173883Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47851 STK contracts from cache
+[pid:27132] 2026-09-17T18:04:57.180374Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2566 FUT contracts from cache
+[pid:27132] 2026-09-17T18:04:57.187797Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8022 OPT contracts from cache
+[pid:27132] 2026-09-17T18:04:57.187875Z  INFO _core::api::auth::login: Loaded 58566 contracts after login
+[pid:27132] 2026-09-17T18:19:10.851424Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:27132] 2026-09-17T18:19:10.854178Z  INFO shioaji::api: msg receiver error: Closed
+[pid:27132] 2026-09-17T18:19:10.854217Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:27132] 2026-09-17T18:19:11.560924Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:27132] 2026-09-17T18:19:11.730685Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:27132] 2026-09-17T18:19:11.740636Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:27132] 2026-09-17T18:19:11.744789Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47851 STK contracts from cache
+[pid:27132] 2026-09-17T18:19:11.745968Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2566 FUT contracts from cache
+[pid:27132] 2026-09-17T18:19:11.747566Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8022 OPT contracts from cache
+[pid:27132] 2026-09-17T18:19:11.747636Z  INFO _core::api::auth::login: Loaded 58566 contracts after login
+[pid:27132] 2026-09-17T18:26:46.254485Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:27132] 2026-09-17T18:26:46.257495Z  INFO shioaji::api: msg receiver error: Closed
+[pid:27132] 2026-09-17T18:26:46.257499Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:27132] 2026-09-17T18:26:46.952591Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:27132] 2026-09-17T18:26:47.122038Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:27132] 2026-09-17T18:26:47.132899Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:27132] 2026-09-17T18:26:47.137278Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47851 STK contracts from cache
+[pid:27132] 2026-09-17T18:26:47.138724Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2566 FUT contracts from cache
+[pid:27132] 2026-09-17T18:26:47.140147Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8022 OPT contracts from cache
+[pid:27132] 2026-09-17T18:26:47.140201Z  INFO _core::api::auth::login: Loaded 58566 contracts after login
+[pid:27132] 2026-09-17T18:33:40.631002Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:27132] 2026-09-17T18:33:40.634849Z  INFO shioaji::api: msg receiver error: Closed
+[pid:27132] 2026-09-17T18:33:40.634868Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:27132] 2026-09-17T18:33:41.329360Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:27132] 2026-09-17T18:33:41.483873Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:27132] 2026-09-17T18:33:41.493922Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:27132] 2026-09-17T18:33:41.498195Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47851 STK contracts from cache
+[pid:27132] 2026-09-17T18:33:41.499333Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2566 FUT contracts from cache
+[pid:27132] 2026-09-17T18:33:41.500779Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8022 OPT contracts from cache
+[pid:27132] 2026-09-17T18:33:41.500831Z  INFO _core::api::auth::login: Loaded 58566 contracts after login
+[pid:27132] 2026-09-17T18:39:26.911966Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:27132] 2026-09-17T18:39:26.914395Z  INFO shioaji::api: msg receiver error: Closed
+[pid:27132] 2026-09-17T18:39:26.914408Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:27132] 2026-09-17T18:39:27.623828Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:27132] 2026-09-17T18:39:27.821635Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:27132] 2026-09-17T18:39:27.834226Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:27132] 2026-09-17T18:39:27.838410Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47851 STK contracts from cache
+[pid:27132] 2026-09-17T18:39:27.839678Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2566 FUT contracts from cache
+[pid:27132] 2026-09-17T18:39:27.841055Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8022 OPT contracts from cache
+[pid:27132] 2026-09-17T18:39:27.841111Z  INFO _core::api::auth::login: Loaded 58566 contracts after login
+[pid:27132] 2026-09-17T18:46:33.342157Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:27132] 2026-09-17T18:46:33.345394Z  INFO shioaji::api: msg receiver error: Closed
+[pid:27132] 2026-09-17T18:46:33.345404Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:27132] 2026-09-17T18:46:34.066140Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:27132] 2026-09-17T18:46:34.271246Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:27132] 2026-09-17T18:46:34.281371Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:27132] 2026-09-17T18:46:34.286240Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47851 STK contracts from cache
+[pid:27132] 2026-09-17T18:46:34.287487Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2566 FUT contracts from cache
+[pid:27132] 2026-09-17T18:46:34.288970Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8022 OPT contracts from cache
+[pid:27132] 2026-09-17T18:46:34.289019Z  INFO _core::api::auth::login: Loaded 58566 contracts after login
+[pid:27132] 2026-09-17T18:55:36.420102Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:27132] 2026-09-17T18:55:36.423363Z  INFO shioaji::api: msg receiver error: Closed
+[pid:27132] 2026-09-17T18:55:36.423416Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:27132] 2026-09-17T18:55:37.140990Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:27132] 2026-09-17T18:55:37.322180Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:27132] 2026-09-17T18:55:37.333439Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:27132] 2026-09-17T18:55:37.338921Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47851 STK contracts from cache
+[pid:27132] 2026-09-17T18:55:37.340147Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2566 FUT contracts from cache
+[pid:27132] 2026-09-17T18:55:37.341922Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8022 OPT contracts from cache
+[pid:27132] 2026-09-17T18:55:37.341999Z  INFO _core::api::auth::login: Loaded 58566 contracts after login
+[pid:27132] 2026-09-17T19:52:45.007896Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:27132] 2026-09-17T19:52:45.015072Z  INFO shioaji::api: msg receiver error: Closed
+[pid:27132] 2026-09-17T19:52:45.015080Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:27132] 2026-09-17T19:52:45.868905Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:27132] 2026-09-17T19:52:46.137469Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:27132] 2026-09-17T19:52:46.153828Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:27132] 2026-09-17T19:52:46.162405Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47851 STK contracts from cache
+[pid:27132] 2026-09-17T19:52:46.167509Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2566 FUT contracts from cache
+[pid:27132] 2026-09-17T19:52:46.173619Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8022 OPT contracts from cache
+[pid:27132] 2026-09-17T19:52:46.173681Z  INFO _core::api::auth::login: Loaded 58566 contracts after login
+[pid:27132] 2026-09-17T20:19:44.345903Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:27132] 2026-09-17T20:19:44.354368Z  INFO shioaji::api: msg receiver error: Closed
+[pid:27132] 2026-09-17T20:19:44.354401Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:27132] 2026-09-17T20:19:45.058824Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:27132] 2026-09-17T20:19:45.250847Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:27132] 2026-09-17T20:19:45.260786Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:27132] 2026-09-17T20:19:45.265360Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47851 STK contracts from cache
+[pid:27132] 2026-09-17T20:19:45.266707Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2566 FUT contracts from cache
+[pid:27132] 2026-09-17T20:19:45.268338Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8022 OPT contracts from cache
+[pid:27132] 2026-09-17T20:19:45.268408Z  INFO _core::api::auth::login: Loaded 58566 contracts after login
+[pid:27132] 2026-09-17T20:26:51.740895Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:27132] 2026-09-17T20:26:51.749582Z  INFO shioaji::api: msg receiver error: Closed
+[pid:27132] 2026-09-17T20:26:51.749607Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:27132] 2026-09-17T20:26:52.472158Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:27132] 2026-09-17T20:26:52.644638Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:27132] 2026-09-17T20:26:52.653873Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:27132] 2026-09-17T20:26:52.658533Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47851 STK contracts from cache
+[pid:27132] 2026-09-17T20:26:52.659849Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2566 FUT contracts from cache
+[pid:27132] 2026-09-17T20:26:52.661446Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8022 OPT contracts from cache
+[pid:27132] 2026-09-17T20:26:52.661490Z  INFO _core::api::auth::login: Loaded 58566 contracts after login
+[pid:27132] 2026-09-17T20:32:46.107256Z  INFO shioaji::api: msg receiver error: Closed
+[pid:27132] 2026-09-17T20:32:46.107264Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:27132] 2026-09-17T20:32:46.819555Z  INFO shioaji::api::api_v1::auth::token_login: Found cached token from slot 1, verifying...
+[pid:27132] 2026-09-17T20:32:46.851061Z  INFO shioaji::api::api_v1::auth::token_login: Cached token is valid, using it
+[pid:27132] 2026-09-17T20:32:46.852854Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:27132] 2026-09-17T20:32:46.857178Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47851 STK contracts from cache
+[pid:27132] 2026-09-17T20:32:46.858549Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2566 FUT contracts from cache
+[pid:27132] 2026-09-17T20:32:46.859983Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8022 OPT contracts from cache
+[pid:27132] 2026-09-17T20:32:46.860033Z  INFO _core::api::auth::login: Loaded 58566 contracts after login
+[pid:27132] 2026-09-17T20:37:44.250466Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:27132] 2026-09-17T20:37:44.258779Z  INFO shioaji::api: msg receiver error: Closed
+[pid:27132] 2026-09-17T20:37:44.258805Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:27132] 2026-09-17T20:37:44.955380Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:27132] 2026-09-17T20:37:45.263201Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:27132] 2026-09-17T20:37:45.292890Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:27132] 2026-09-17T20:37:45.297156Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47851 STK contracts from cache
+[pid:27132] 2026-09-17T20:37:45.298267Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2566 FUT contracts from cache
+[pid:27132] 2026-09-17T20:37:45.299607Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8022 OPT contracts from cache
+[pid:27132] 2026-09-17T20:37:45.299656Z  INFO _core::api::auth::login: Loaded 58566 contracts after login
+[pid:27132] 2026-09-17T20:39:20.629022Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:27132] 2026-09-17T20:39:20.637556Z  INFO shioaji::api: msg receiver error: Closed
+[pid:27132] 2026-09-17T20:39:20.637586Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:27132] 2026-09-17T20:39:21.356651Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:27132] 2026-09-17T20:39:21.554544Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:27132] 2026-09-17T20:39:21.565680Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:27132] 2026-09-17T20:39:21.572414Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47851 STK contracts from cache
+[pid:27132] 2026-09-17T20:39:21.573942Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2566 FUT contracts from cache
+[pid:27132] 2026-09-17T20:39:21.575492Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8022 OPT contracts from cache
+[pid:27132] 2026-09-17T20:39:21.575540Z  INFO _core::api::auth::login: Loaded 58566 contracts after login
+[pid:27132] 2026-09-17T20:40:51.873530Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:27132] 2026-09-17T20:40:51.878296Z  INFO shioaji::api: msg receiver error: Closed
+[pid:27132] 2026-09-17T20:40:51.878310Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:27132] 2026-09-17T20:40:52.595729Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:27132] 2026-09-17T20:40:52.773137Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:27132] 2026-09-17T20:40:52.783161Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:27132] 2026-09-17T20:40:52.787218Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47851 STK contracts from cache
+[pid:27132] 2026-09-17T20:40:52.788744Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2566 FUT contracts from cache
+[pid:27132] 2026-09-17T20:40:52.790171Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8022 OPT contracts from cache
+[pid:27132] 2026-09-17T20:40:52.790227Z  INFO _core::api::auth::login: Loaded 58566 contracts after login
+[pid:27132] 2026-09-17T20:42:23.179954Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:27132] 2026-09-17T20:42:23.186345Z  INFO shioaji::api: msg receiver error: Closed
+[pid:27132] 2026-09-17T20:42:23.186373Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:27132] 2026-09-17T20:42:23.908123Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:27132] 2026-09-17T20:42:24.077073Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:27132] 2026-09-17T20:42:24.088241Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:27132] 2026-09-17T20:42:24.093062Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47851 STK contracts from cache
+[pid:27132] 2026-09-17T20:42:24.094096Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2566 FUT contracts from cache
+[pid:27132] 2026-09-17T20:42:24.095446Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8022 OPT contracts from cache
+[pid:27132] 2026-09-17T20:42:24.095493Z  INFO _core::api::auth::login: Loaded 58566 contracts after login
+[pid:27132] 2026-09-17T20:53:37.701630Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:27132] 2026-09-17T20:53:37.709547Z  INFO shioaji::api: msg receiver error: Closed
+[pid:27132] 2026-09-17T20:53:37.709581Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:27132] 2026-09-17T20:53:38.424164Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:27132] 2026-09-17T20:53:38.703811Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:27132] 2026-09-17T20:53:38.714504Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:27132] 2026-09-17T20:53:38.719569Z  INFO shioaji::api::api_v1::contracts::api: Loaded 47851 STK contracts from cache
+[pid:27132] 2026-09-17T20:53:38.720706Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2566 FUT contracts from cache
+[pid:27132] 2026-09-17T20:53:38.722175Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8022 OPT contracts from cache
+[pid:27132] 2026-09-17T20:53:38.722226Z  INFO _core::api::auth::login: Loaded 58566 contracts after login
+[pid:27132] 2026-09-18T17:20:41.178159Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:27132] 2026-09-18T17:20:41.182283Z  INFO shioaji::api: msg receiver error: Closed
+[pid:27132] 2026-09-18T17:20:41.182307Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:27132] 2026-09-18T17:20:41.889982Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:27132] 2026-09-18T17:20:42.096321Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:27132] 2026-09-18T17:20:42.136291Z  INFO shioaji::api::api_v1::contracts::api: Fetched 127 IND contracts (1 pages)
+[pid:27132] 2026-09-18T17:20:47.449719Z  INFO shioaji::api::api_v1::contracts::api: Fetched 48061 STK contracts (10 pages)
+[pid:27132] 2026-09-18T17:20:47.842338Z  INFO shioaji::api::api_v1::contracts::api: Fetched 2566 FUT contracts (1 pages)
+[pid:27132] 2026-09-18T17:20:48.850904Z  INFO shioaji::api::api_v1::contracts::api: Fetched 8362 OPT contracts (2 pages)
+[pid:27132] 2026-09-18T17:20:48.875288Z  INFO _core::api::auth::login: Loaded 59116 contracts after login
+[pid:27132] 2026-09-18T17:26:27.314053Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:27132] 2026-09-18T17:26:27.322721Z  INFO shioaji::api: msg receiver error: Closed
+[pid:27132] 2026-09-18T17:26:27.322753Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:27132] 2026-09-18T17:26:28.037625Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:27132] 2026-09-18T17:26:28.212159Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:27132] 2026-09-18T17:26:28.226709Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:27132] 2026-09-18T17:26:28.234415Z  INFO shioaji::api::api_v1::contracts::api: Loaded 48061 STK contracts from cache
+[pid:27132] 2026-09-18T17:26:28.240505Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2566 FUT contracts from cache
+[pid:27132] 2026-09-18T17:26:28.245768Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8362 OPT contracts from cache
+[pid:27132] 2026-09-18T17:26:28.245828Z  INFO _core::api::auth::login: Loaded 59116 contracts after login
+[pid:27132] 2026-09-18T17:44:30.917024Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:27132] 2026-09-18T17:44:30.925387Z  INFO shioaji::api: msg receiver error: Closed
+[pid:27132] 2026-09-18T17:44:30.925430Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:27132] 2026-09-18T17:44:31.638502Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:27132] 2026-09-18T17:44:31.874771Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:27132] 2026-09-18T17:44:31.884921Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:27132] 2026-09-18T17:44:31.889437Z  INFO shioaji::api::api_v1::contracts::api: Loaded 48061 STK contracts from cache
+[pid:27132] 2026-09-18T17:44:31.890648Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2566 FUT contracts from cache
+[pid:27132] 2026-09-18T17:44:31.892293Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8362 OPT contracts from cache
+[pid:27132] 2026-09-18T17:44:31.892352Z  INFO _core::api::auth::login: Loaded 59116 contracts after login
+[pid:27132] 2026-09-18T17:51:09.299095Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:27132] 2026-09-18T17:51:09.305227Z  INFO shioaji::api: msg receiver error: Closed
+[pid:27132] 2026-09-18T17:51:09.305251Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:27132] 2026-09-18T17:51:10.040850Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:27132] 2026-09-18T17:51:10.273365Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:27132] 2026-09-18T17:51:10.283653Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:27132] 2026-09-18T17:51:10.288000Z  INFO shioaji::api::api_v1::contracts::api: Loaded 48061 STK contracts from cache
+[pid:27132] 2026-09-18T17:51:10.289117Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2566 FUT contracts from cache
+[pid:27132] 2026-09-18T17:51:10.290524Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8362 OPT contracts from cache
+[pid:27132] 2026-09-18T17:51:10.290575Z  INFO _core::api::auth::login: Loaded 59116 contracts after login
+[pid:27132] 2026-09-18T18:03:29.890400Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:27132] 2026-09-18T18:03:29.893611Z  INFO shioaji::api: msg receiver error: Closed
+[pid:27132] 2026-09-18T18:03:29.893622Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:27132] 2026-09-18T18:03:30.613599Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:27132] 2026-09-18T18:03:30.857335Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:27132] 2026-09-18T18:03:30.868324Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:27132] 2026-09-18T18:03:30.874189Z  INFO shioaji::api::api_v1::contracts::api: Loaded 48061 STK contracts from cache
+[pid:27132] 2026-09-18T18:03:30.875358Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2566 FUT contracts from cache
+[pid:27132] 2026-09-18T18:03:30.876982Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8362 OPT contracts from cache
+[pid:27132] 2026-09-18T18:03:30.877056Z  INFO _core::api::auth::login: Loaded 59116 contracts after login
+[pid:27132] 2026-09-18T18:17:01.519245Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:27132] 2026-09-18T18:17:01.522544Z  INFO shioaji::api: msg receiver error: Closed
+[pid:27132] 2026-09-18T18:17:01.522566Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:27132] 2026-09-18T18:17:02.250473Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:27132] 2026-09-18T18:17:02.433261Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:27132] 2026-09-18T18:17:02.445078Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:27132] 2026-09-18T18:17:02.451170Z  INFO shioaji::api::api_v1::contracts::api: Loaded 48061 STK contracts from cache
+[pid:27132] 2026-09-18T18:17:02.452466Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2566 FUT contracts from cache
+[pid:27132] 2026-09-18T18:17:02.454159Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8362 OPT contracts from cache
+[pid:27132] 2026-09-18T18:17:02.454211Z  INFO _core::api::auth::login: Loaded 59116 contracts after login
+[pid:27132] 2026-09-18T18:35:02.182157Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:27132] 2026-09-18T18:35:02.185602Z  INFO shioaji::api: msg receiver error: Closed
+[pid:27132] 2026-09-18T18:35:02.185624Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:27132] 2026-09-18T18:35:02.871614Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:27132] 2026-09-18T18:35:03.032506Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:27132] 2026-09-18T18:35:03.043166Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:27132] 2026-09-18T18:35:03.048102Z  INFO shioaji::api::api_v1::contracts::api: Loaded 48061 STK contracts from cache
+[pid:27132] 2026-09-18T18:35:03.049362Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2566 FUT contracts from cache
+[pid:27132] 2026-09-18T18:35:03.051390Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8362 OPT contracts from cache
+[pid:27132] 2026-09-18T18:35:03.051503Z  INFO _core::api::auth::login: Loaded 59116 contracts after login
+[pid:27132] 2026-09-18T18:37:12.386598Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:27132] 2026-09-18T18:37:12.390321Z  INFO shioaji::api: msg receiver error: Closed
+[pid:27132] 2026-09-18T18:37:12.390356Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:27132] 2026-09-18T18:37:13.087754Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:27132] 2026-09-18T18:37:13.270045Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:27132] 2026-09-18T18:37:13.280371Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:27132] 2026-09-18T18:37:13.284767Z  INFO shioaji::api::api_v1::contracts::api: Loaded 48061 STK contracts from cache
+[pid:27132] 2026-09-18T18:37:13.286007Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2566 FUT contracts from cache
+[pid:27132] 2026-09-18T18:37:13.287450Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8362 OPT contracts from cache
+[pid:27132] 2026-09-18T18:37:13.287514Z  INFO _core::api::auth::login: Loaded 59116 contracts after login
+[pid:27132] 2026-09-18T18:38:43.605522Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:27132] 2026-09-18T18:38:43.608796Z  INFO shioaji::api: msg receiver error: Closed
+[pid:27132] 2026-09-18T18:38:43.608834Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:27132] 2026-09-18T18:38:44.285191Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:27132] 2026-09-18T18:38:44.455313Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:27132] 2026-09-18T18:38:44.466223Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:27132] 2026-09-18T18:38:44.472575Z  INFO shioaji::api::api_v1::contracts::api: Loaded 48061 STK contracts from cache
+[pid:27132] 2026-09-18T18:38:44.473888Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2566 FUT contracts from cache
+[pid:27132] 2026-09-18T18:38:44.475584Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8362 OPT contracts from cache
+[pid:27132] 2026-09-18T18:38:44.475667Z  INFO _core::api::auth::login: Loaded 59116 contracts after login
+[pid:27132] 2026-09-18T19:11:46.583555Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:27132] 2026-09-18T19:11:46.586255Z  INFO shioaji::api: msg receiver error: Closed
+[pid:27132] 2026-09-18T19:11:46.586275Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:27132] 2026-09-18T19:11:47.387349Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:27132] 2026-09-18T19:11:47.668372Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:27132] 2026-09-18T19:11:47.677707Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:27132] 2026-09-18T19:11:47.682810Z  INFO shioaji::api::api_v1::contracts::api: Loaded 48061 STK contracts from cache
+[pid:27132] 2026-09-18T19:11:47.684349Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2566 FUT contracts from cache
+[pid:27132] 2026-09-18T19:11:47.686092Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8362 OPT contracts from cache
+[pid:27132] 2026-09-18T19:11:47.686166Z  INFO _core::api::auth::login: Loaded 59116 contracts after login
+[pid:27132] 2026-09-18T19:20:02.225321Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:27132] 2026-09-18T19:20:02.227908Z  INFO shioaji::api: msg receiver error: Closed
+[pid:27132] 2026-09-18T19:20:02.227948Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:27132] 2026-09-18T19:20:02.939773Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:27132] 2026-09-18T19:20:03.172370Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:27132] 2026-09-18T19:20:03.185678Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:27132] 2026-09-18T19:20:03.192339Z  INFO shioaji::api::api_v1::contracts::api: Loaded 48061 STK contracts from cache
+[pid:27132] 2026-09-18T19:20:03.193741Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2566 FUT contracts from cache
+[pid:27132] 2026-09-18T19:20:03.195804Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8362 OPT contracts from cache
+[pid:27132] 2026-09-18T19:20:03.195888Z  INFO _core::api::auth::login: Loaded 59116 contracts after login
+[pid:27132] 2026-09-18T19:21:33.515210Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:27132] 2026-09-18T19:21:33.518549Z  INFO shioaji::api: msg receiver error: Closed
+[pid:27132] 2026-09-18T19:21:33.518590Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:27132] 2026-09-18T19:21:34.217676Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:27132] 2026-09-18T19:21:34.376423Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:27132] 2026-09-18T19:21:34.386011Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:27132] 2026-09-18T19:21:34.390564Z  INFO shioaji::api::api_v1::contracts::api: Loaded 48061 STK contracts from cache
+[pid:27132] 2026-09-18T19:21:34.391653Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2566 FUT contracts from cache
+[pid:27132] 2026-09-18T19:21:34.393217Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8362 OPT contracts from cache
+[pid:27132] 2026-09-18T19:21:34.393270Z  INFO _core::api::auth::login: Loaded 59116 contracts after login
+[pid:27132] 2026-09-18T19:29:19.879115Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:27132] 2026-09-18T19:29:19.882628Z  INFO shioaji::api: msg receiver error: Closed
+[pid:27132] 2026-09-18T19:29:19.882679Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:27132] 2026-09-18T19:29:20.575797Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:27132] 2026-09-18T19:29:20.757227Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:27132] 2026-09-18T19:29:20.766571Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:27132] 2026-09-18T19:29:20.770790Z  INFO shioaji::api::api_v1::contracts::api: Loaded 48061 STK contracts from cache
+[pid:27132] 2026-09-18T19:29:20.771864Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2566 FUT contracts from cache
+[pid:27132] 2026-09-18T19:29:20.773275Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8362 OPT contracts from cache
+[pid:27132] 2026-09-18T19:29:20.773337Z  INFO _core::api::auth::login: Loaded 59116 contracts after login
+[pid:27132] 2026-09-18T19:33:46.189717Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:27132] 2026-09-18T19:33:46.193037Z  INFO shioaji::api: msg receiver error: Closed
+[pid:27132] 2026-09-18T19:33:46.193065Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:27132] 2026-09-18T19:33:46.882771Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:27132] 2026-09-18T19:33:47.041690Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:27132] 2026-09-18T19:33:47.050963Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:27132] 2026-09-18T19:33:47.055261Z  INFO shioaji::api::api_v1::contracts::api: Loaded 48061 STK contracts from cache
+[pid:27132] 2026-09-18T19:33:47.056430Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2566 FUT contracts from cache
+[pid:27132] 2026-09-18T19:33:47.057915Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8362 OPT contracts from cache
+[pid:27132] 2026-09-18T19:33:47.057968Z  INFO _core::api::auth::login: Loaded 59116 contracts after login
+[pid:27132] 2026-09-18T20:21:42.516670Z  INFO shioaji::api::token_pool: Removed invalid token from slot 1
+[pid:27132] 2026-09-18T20:21:42.525304Z  INFO shioaji::api: msg receiver error: Closed
+[pid:27132] 2026-09-18T20:21:42.525322Z  INFO shioaji::api: P2P receiver closed: Closed
+[pid:27132] 2026-09-18T20:21:43.251552Z  INFO shioaji::api::api_v1::auth::token_login: No cached token available, performing new login
+[pid:27132] 2026-09-18T20:21:43.435311Z  INFO shioaji::api::api_v1::auth::token_login: Stored new token in slot 1
+[pid:27132] 2026-09-18T20:21:43.446522Z  INFO shioaji::api::api_v1::contracts::api: Loaded 127 IND contracts from cache
+[pid:27132] 2026-09-18T20:21:43.451173Z  INFO shioaji::api::api_v1::contracts::api: Loaded 48061 STK contracts from cache
+[pid:27132] 2026-09-18T20:21:43.452485Z  INFO shioaji::api::api_v1::contracts::api: Loaded 2566 FUT contracts from cache
+[pid:27132] 2026-09-18T20:21:43.454340Z  INFO shioaji::api::api_v1::contracts::api: Loaded 8362 OPT contracts from cache
+[pid:27132] 2026-09-18T20:21:43.454394Z  INFO _core::api::auth::login: Loaded 59116 contracts after login
