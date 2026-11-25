@@ -7,3 +7,7 @@ data/balance.json
 package.json
 package-lock.json
 
+chat_export.txt
+chat_export_raw.txt
+3b43eeb.diff
+*.bak_*

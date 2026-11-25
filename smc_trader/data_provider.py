@@ -35,7 +35,7 @@ class ShioajiDataProvider(DataProvider):
         print(f"正在登入 Shioaji API (模擬模式: {self.simulation})...")
         self.api = sj.Shioaji(simulation=self.simulation)
         try:
-            self.api.login(api_key=self.api_key, secret_key=self.secret_key)
+            self.api.login(api_key=self.api_key, secret_key=self.secret_key, receive_window=60000)
             print("Shioaji 登入成功！")
             return True
         except Exception as e:
