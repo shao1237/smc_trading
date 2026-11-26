@@ -1,142 +1,172 @@
-import sys
+import argparse
 import os
+import sys
 from pathlib import Path
 import pandas as pd
-import numpy as np
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-sys.path.append(str(PROJECT_ROOT))
+sys.path.insert(0, str(PROJECT_ROOT))
 
-from smc_trader.config import DATA_CACHE_DIR, SHIOAJI_API_KEY, SHIOAJI_SECRET_KEY
-from smc_trader.data_provider import ShioajiDataProvider, resample_to_5m
-from smc_trader.smc_detector import SMCDetector
 from smc_trader.backtester import Backtester
+from smc_trader.config import (
+    ATR_MA_PERIOD,
+    ATR_MULT,
+    ATR_PERIOD,
+    DATA_CACHE_DIR,
+    INITIAL_CAPITAL,
+    SWING_WINDOW_1M,
+    SWING_WINDOW_5M,
+    VOLUME_MA_PERIOD,
+    VOLUME_MULT,
+)
+from smc_trader.data_provider import normalize_1m_timestamps, resample_to_5m
+from smc_trader.reporter import Reporter
+from smc_trader.smc_detector import SMCDetector
 
-print("正在加載半年歷史數據 (2026-01-01 至 2026-07-02)...")
-cache_path = os.path.join(DATA_CACHE_DIR, "shioaji_TXFR1_2026-01-01_2026-07-02.csv")
 
-if os.path.exists(cache_path):
-    df_1m = pd.read_csv(cache_path)
-    df_1m['ts'] = pd.to_datetime(df_1m['ts'])
-else:
-    provider = ShioajiDataProvider(api_key=SHIOAJI_API_KEY, secret_key=SHIOAJI_SECRET_KEY)
-    df_1m = provider.get_1m_data(start_date="2026-01-01", end_date="2026-07-02")
-    df_1m['ts'] = pd.to_datetime(df_1m['ts'])
+STAR_ORDER = ["★ Sweep (流動性掠奪)", "★★ MSS (結構轉換)", "★★★ CISD (交付改變)"]
 
-print(f"數據載入成功！共 {len(df_1m)} 根 1M K 線。")
 
-df_5m = resample_to_5m(df_1m)
-
-# 套用深回檔緩衝 20 點
-detector = SMCDetector(pullback_buffer_pts=20.0)
-df_5m_proc = detector.process_5m_structure(df_5m)
-df_1m_proc = detector.process_1m_signals(df_1m, df_5m_proc)
-
-backtester = Backtester()
-trades, df_backtested = backtester.run(df_1m_proc)
-
-print(f"全數據回測完成，共觸發 {len(trades)} 筆交易。")
-
-df_trades = pd.DataFrame(trades)
-
-def get_signal_star(entry_type):
-    entry_type = str(entry_type).lower()
-    if 'sweep' in entry_type:
-        return "★ Sweep (流動性掠奪)"
-    elif 'mss' in entry_type:
-        return "★★ MSS (結構轉換)"
-    elif 'cisd' in entry_type:
+def map_signal_star(entry_type: str, signal_level: int = 1) -> str:
+    et = str(entry_type).lower()
+    if "cisd" in et or signal_level == 3:
         return "★★★ CISD (交付改變)"
+    if "mss" in et or signal_level == 2:
+        return "★★ MSS (結構轉換)"
+    if "sweep" in et or signal_level == 1:
+        return "★ Sweep (流動性掠奪)"
     return "未知訊號"
 
-if len(df_trades) > 0:
-    df_trades['star'] = df_trades['entry_type'].apply(get_signal_star)
-    
-    print("\n" + "=" * 90)
-    print("                 【SMC 訊號階層 ★ vs ★★ vs ★★★ 勝率與績效切割分析】                 ")
-    print("=" * 90)
-    print(f"{'訊號類型':<25} | {'筆數':<6} | {'勝率%':<8} | {'盈虧比 R:R':<9} | {'獲利因子 PF':<11} | {'淨損益 (NTD)':<15}")
-    print("-" * 90)
-    
-    for star in ["★ Sweep (流動性掠奪)", "★★ MSS (結構轉換)", "★★★ CISD (交付改變)"]:
-        sub = df_trades[df_trades['star'] == star]
-        cnt = len(sub)
-        if cnt > 0:
-            wins = sub[sub['pnl'] > 0]
-            losses = sub[sub['pnl'] <= 0]
-            win_rate = (len(wins) / cnt) * 100
-            
-            avg_gain = wins['pnl'].mean() if len(wins) > 0 else 0
-            avg_loss = abs(losses['pnl'].mean()) if len(losses) > 0 else 0
-            real_rr = avg_gain / avg_loss if avg_loss > 0 else 0
-            
-            tot_gain = wins['pnl'].sum()
-            tot_loss = abs(losses['pnl'].sum())
-            pf = tot_gain / tot_loss if tot_loss > 0 else (99.9 if tot_gain > 0 else 0)
-            net_pnl = sub['pnl'].sum()
-            
-            print(f"{star:<25} | {cnt:<6} | {win_rate:<8.2f} | {real_rr:<9.2f} | {pf:<11.2f} | {net_pnl:+,.0f} NTD")
-        else:
-            print(f"{star:<25} | {0:<6} | {0.00:<8.2f} | {0.00:<9.2f} | {0.00:<11.2f} | 0 NTD")
-            
-    print("=" * 90)
-    
-    print("\n" + "=" * 90)
-    print("                     【SMC 多單 (LONG) vs 空單 (SHORT) 勝率與績效分析】                     ")
-    print("=" * 90)
-    print(f"{'交易方向':<25} | {'筆數':<6} | {'勝率%':<8} | {'盈虧比 R:R':<9} | {'獲利因子 PF':<11} | {'淨損益 (NTD)':<15}")
-    print("-" * 90)
-    
+
+def summarize_subset(pnls: pd.Series):
+    cnt = len(pnls)
+    if cnt == 0:
+        return 0, 0.0, 0.0, 0.0, 0.0
+    wins = pnls[pnls > 0]
+    losses = pnls[pnls <= 0]
+    wr = (len(wins) / cnt) * 100.0
+    avg_gain = float(wins.mean()) if len(wins) > 0 else 0.0
+    avg_loss = abs(float(losses.mean())) if len(losses) > 0 else 0.0
+    real_rr = avg_gain / avg_loss if avg_loss > 0 else (float("inf") if avg_gain > 0 else 0.0)
+    tot_gain = float(wins.sum()) if len(wins) > 0 else 0.0
+    tot_loss = abs(float(losses.sum())) if len(losses) > 0 else 0.0
+    pf = tot_gain / tot_loss if tot_loss > 0 else (99.9 if tot_gain > 0 else 0.0)
+    return cnt, wr, real_rr, pf, float(pnls.sum())
+
+
+def build_parent_df(df_trades: pd.DataFrame) -> pd.DataFrame:
+    if df_trades.empty:
+        return df_trades
+    grouped = (
+        df_trades.groupby("position_id", sort=False)
+        .agg(
+            direction=("direction", "first"),
+            entry_type=("entry_type", "first"),
+            signal_level=("signal_level", "first"),
+            pnl=("pnl", "sum"),
+        )
+        .reset_index()
+    )
+    grouped["star"] = [map_signal_star(et, sl) for et, sl in zip(grouped["entry_type"], grouped["signal_level"])]
+    return grouped
+
+
+def print_breakdown(df_trades: pd.DataFrame, title_suffix: str):
+    if df_trades.empty:
+        print(f"[{title_suffix}] 回測期間內無成交記錄。")
+        return
+
+    df_legs = df_trades.copy()
+    df_legs["star"] = [map_signal_star(et, sl) for et, sl in zip(df_legs["entry_type"], df_legs["signal_level"])]
+    df_pos = build_parent_df(df_trades)
+
+    print("\n" + "=" * 100)
+    print(f"  【SMC 訊號階層 ★ vs ★★ vs ★★★ 拆解 ({title_suffix})】")
+    print("=" * 100)
+    print(f"{'訊號類型':<24} | {'母倉位':<6} | {'母勝率%':<8} | {'母PF':<6} | {'平倉腿':<6} | {'腿勝率%':<8} | {'淨損益 (NTD)':<14}")
+    print("-" * 100)
+    for star in STAR_ORDER:
+        p_sub = df_pos[df_pos["star"] == star]["pnl"]
+        l_sub = df_legs[df_legs["star"] == star]["pnl"]
+        pc, pwr, _, ppf, ppnl = summarize_subset(p_sub)
+        lc, lwr, _, _, _ = summarize_subset(l_sub)
+        print(f"{star:<24} | {pc:<6} | {pwr:<8.2f} | {ppf:<6.2f} | {lc:<6} | {lwr:<8.2f} | {ppnl:+,.0f} NTD")
+
+    print("\n" + "=" * 100)
+    print(f"  【多空方向 LONG vs SHORT 拆解 ({title_suffix})】")
+    print("=" * 100)
+    print(f"{'交易方向':<24} | {'母倉位':<6} | {'母勝率%':<8} | {'母PF':<6} | {'平倉腿':<6} | {'腿勝率%':<8} | {'淨損益 (NTD)':<14}")
+    print("-" * 100)
     for d in ["LONG", "SHORT"]:
         d_name = "多單 (LONG)" if d == "LONG" else "空單 (SHORT)"
-        sub = df_trades[df_trades['direction'] == d]
-        cnt = len(sub)
-        if cnt > 0:
-            wins = sub[sub['pnl'] > 0]
-            losses = sub[sub['pnl'] <= 0]
-            win_rate = (len(wins) / cnt) * 100
-            
-            avg_gain = wins['pnl'].mean() if len(wins) > 0 else 0
-            avg_loss = abs(losses['pnl'].mean()) if len(losses) > 0 else 0
-            real_rr = avg_gain / avg_loss if avg_loss > 0 else 0
-            
-            tot_gain = wins['pnl'].sum()
-            tot_loss = abs(losses['pnl'].sum())
-            pf = tot_gain / tot_loss if tot_loss > 0 else (99.9 if tot_gain > 0 else 0)
-            net_pnl = sub['pnl'].sum()
-            
-            print(f"{d_name:<25} | {cnt:<6} | {win_rate:<8.2f} | {real_rr:<9.2f} | {pf:<11.2f} | {net_pnl:+,.0f} NTD")
-        else:
-            print(f"{d_name:<25} | {0:<6} | {0.00:<8.2f} | {0.00:<9.2f} | {0.00:<11.2f} | 0 NTD")
-            
-    print("=" * 90)
-    
-    # 交叉維度分析: (多頭/空頭 x 訊號星級)
-    print("\n" + "=" * 90)
-    print("                 【交叉細分分析：多空方向 x 訊號星級 統計矩陣】                 ")
-    print("=" * 90)
-    print(f"{'細分組合':<30} | {'筆數':<6} | {'勝率%':<8} | {'盈虧比 R:R':<9} | {'淨損益 (NTD)':<15}")
-    print("-" * 90)
-    
+        p_sub = df_pos[df_pos["direction"] == d]["pnl"]
+        l_sub = df_legs[df_legs["direction"] == d]["pnl"]
+        pc, pwr, _, ppf, ppnl = summarize_subset(p_sub)
+        lc, lwr, _, _, _ = summarize_subset(l_sub)
+        print(f"{d_name:<24} | {pc:<6} | {pwr:<8.2f} | {ppf:<6.2f} | {lc:<6} | {lwr:<8.2f} | {ppnl:+,.0f} NTD")
+
+    print("\n" + "=" * 100)
+    print(f"  【交叉矩陣：多空方向 x 訊號星級 ({title_suffix})】")
+    print("=" * 100)
+    print(f"{'細分組合':<30} | {'母倉位':<6} | {'母勝率%':<8} | {'母PF':<6} | {'平倉腿':<6} | {'淨損益 (NTD)':<14}")
+    print("-" * 100)
     for d in ["LONG", "SHORT"]:
-        for star in ["★ Sweep (流動性掠奪)", "★★ MSS (結構轉換)", "★★★ CISD (交付改變)"]:
+        for star in STAR_ORDER:
             d_label = "多單" if d == "LONG" else "空單"
-            star_label = star.split(" ")[0]
             label = f"{d_label} + {star}"
-            
-            sub = df_trades[(df_trades['direction'] == d) & (df_trades['star'] == star)]
-            cnt = len(sub)
-            if cnt > 0:
-                wins = sub[sub['pnl'] > 0]
-                losses = sub[sub['pnl'] <= 0]
-                win_rate = (len(wins) / cnt) * 100
-                avg_gain = wins['pnl'].mean() if len(wins) > 0 else 0
-                avg_loss = abs(losses['pnl'].mean()) if len(losses) > 0 else 0
-                real_rr = avg_gain / avg_loss if avg_loss > 0 else 0
-                net_pnl = sub['pnl'].sum()
-                print(f"{label:<30} | {cnt:<6} | {win_rate:<8.2f} | {real_rr:<9.2f} | {net_pnl:+,.0f} NTD")
-            else:
-                print(f"{label:<30} | {0:<6} | {0.00:<8.2f} | {0.00:<9.2f} | 0 NTD")
-    print("=" * 90)
-else:
-    print("回測期間內無成交記錄。")
+            p_sub = df_pos[(df_pos["direction"] == d) & (df_pos["star"] == star)]["pnl"]
+            l_sub = df_legs[(df_legs["direction"] == d) & (df_legs["star"] == star)]["pnl"]
+            pc, pwr, _, ppf, ppnl = summarize_subset(p_sub)
+            lc = len(l_sub)
+            print(f"{label:<30} | {pc:<6} | {pwr:<8.2f} | {ppf:<6.2f} | {lc:<6} | {ppnl:+,.0f} NTD")
+    print("=" * 100)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="SMC Signal Star-Level Breakdown Analysis (18m default).")
+    parser.add_argument("--data", type=str, default="shioaji_TXFR1_2025-01-01_2026-07-02.csv")
+    parser.add_argument("--smoke", action="store_true", help="Run smoke test on tail 8000 bars.")
+    args = parser.parse_args()
+
+    cache_path = os.path.join(DATA_CACHE_DIR, args.data)
+    df_1m = pd.read_csv(cache_path)
+    df_1m["ts"] = pd.to_datetime(df_1m["ts"])
+    if args.smoke:
+        df_1m = df_1m.tail(8000).reset_index(drop=True)
+    df_1m = normalize_1m_timestamps(df_1m)
+    print(f"數據載入成功 ({args.data}): 共 {len(df_1m)} 根 1M K 線 ({df_1m['ts'].min()} ~ {df_1m['ts'].max()})")
+
+    df_5m = resample_to_5m(df_1m)
+    detector = SMCDetector(
+        swing_window_5m=SWING_WINDOW_5M,
+        swing_window_1m=SWING_WINDOW_1M,
+        volume_ma_period=VOLUME_MA_PERIOD,
+        volume_mult=VOLUME_MULT,
+        atr_period=ATR_PERIOD,
+        atr_ma_period=ATR_MA_PERIOD,
+        atr_mult=ATR_MULT,
+    )
+    df_5m_proc = detector.process_5m_structure(df_5m)
+    df_1m_proc = detector.process_1m_signals(df_1m, df_5m_proc)
+
+    reporter = Reporter(output_dir=os.path.join(PROJECT_ROOT, "reports"))
+
+    for label, min_lvl in [("預設全星級 (1★+2★+3★)", 1), ("過濾 1★ Sweep (僅 2★ MSS + 3★ CISD)", 2)]:
+        bt = Backtester(min_signal_level=min_lvl)
+        trades, _ = bt.run(df_1m_proc)
+        eq = [{"ts": df_1m_proc["ts"].iloc[0], "equity": INITIAL_CAPITAL}] + [
+            {"ts": t["exit_time"], "equity": t["balance_after"]} for t in trades
+        ]
+        m = reporter.calculate_metrics(trades, eq, INITIAL_CAPITAL)
+        bt_rev = Backtester(min_signal_level=min_lvl, intrabar_path="reverse_ohlc")
+        bt_rev.run(df_1m_proc)
+        rev_pnl = bt_rev.balance - bt_rev.initial_capital
+        print(
+            f"\n[{label}] 母倉位: {m['total_trades']} 筆 ({m.get('total_legs', 0)} 腿) | 勝率: {m['win_rate']}% | "
+            f"PF: {m['profit_factor']} | MDD: {m['max_drawdown_pct']}% | OHLC淨利: {m['net_profit']:+,.0f} | reverse_ohlc淨利: {rev_pnl:+,.0f}"
+        )
+        print_breakdown(pd.DataFrame(trades), label)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,206 +1,263 @@
-import sys
-import os
-import datetime
+import argparse
 import itertools
-from pathlib import Path
-import pandas as pd
-import numpy as np
 import multiprocessing
+import os
+import sys
+from pathlib import Path
+import numpy as np
+import pandas as pd
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-sys.path.append(str(PROJECT_ROOT))
+sys.path.insert(0, str(PROJECT_ROOT))
 
-from smc_trader.config import DATA_CACHE_DIR
-from smc_trader.data_provider import resample_to_5m
-from smc_trader.smc_detector import SMCDetector
 from smc_trader.backtester import Backtester
+from smc_trader.config import (
+    ATR_MA_PERIOD,
+    ATR_MULT,
+    ATR_PERIOD,
+    DATA_CACHE_DIR,
+    INITIAL_CAPITAL,
+    SWING_WINDOW_1M,
+    SWING_WINDOW_5M,
+    VOLUME_MA_PERIOD,
+    VOLUME_MULT,
+)
+from smc_trader.data_provider import normalize_1m_timestamps, resample_to_5m
+from smc_trader.reporter import Reporter
+from smc_trader.smc_detector import SMCDetector
+from smc_trader.stats_validator import StatsValidator
 
-def prepare_data():
+
+def make_detector() -> SMCDetector:
+    return SMCDetector(
+        swing_window_5m=SWING_WINDOW_5M,
+        swing_window_1m=SWING_WINDOW_1M,
+        volume_ma_period=VOLUME_MA_PERIOD,
+        volume_mult=VOLUME_MULT,
+        atr_period=ATR_PERIOD,
+        atr_ma_period=ATR_MA_PERIOD,
+        atr_mult=ATR_MULT,
+    )
+
+
+def prepare_raw_and_full(max_rows: int = 0):
     cache_path = os.path.join(DATA_CACHE_DIR, "shioaji_TXFR1_2025-01-01_2026-07-02.csv")
     print(f"載入資料: {cache_path}")
     df_1m = pd.read_csv(cache_path)
-    df_1m['ts'] = pd.to_datetime(df_1m['ts'])
+    df_1m["ts"] = pd.to_datetime(df_1m["ts"])
+    if max_rows > 0:
+        df_1m = df_1m.tail(max_rows).reset_index(drop=True)
+    df_1m = normalize_1m_timestamps(df_1m)
+
+    det = make_detector()
     df_5m = resample_to_5m(df_1m)
-    
-    detector = SMCDetector()
-    df_5m_p = detector.process_5m_structure(df_5m)
-    df_1m_p = detector.process_1m_signals(df_1m, df_5m_p)
-    return df_1m_p
+    df_1m_proc = det.process_1m_signals(df_1m, det.process_5m_structure(df_5m))
+    return df_1m, df_1m_proc
+
 
 def worker(task):
-    df, flags = task
+    df_proc, flags = task
     bt = Backtester(**flags)
-    trades, _ = bt.run(df)
-    return flags, trades
+    trades, _ = bt.run(df_proc)
+    bt_rev = Backtester(**flags, intrabar_path="reverse_ohlc")
+    bt_rev.run(df_proc)
+    return flags, trades, round(float(bt_rev.balance - bt_rev.initial_capital), 1)
 
-def calculate_mdd(trades):
-    peak = 0.0
+
+def group_parent_pnls(trades):
+    groups = StatsValidator._group_trades_by_position(trades)
+    return np.array([sum(t["pnl"] for t in grp) for grp in groups], dtype=float)
+
+
+def calculate_mdd(pnls: np.ndarray, initial_capital: float = INITIAL_CAPITAL) -> float:
+    peak = initial_capital
     mdd = 0.0
-    equity = 0.0
-    for t in trades:
-        equity += t['pnl']
+    equity = initial_capital
+    for pnl in pnls:
+        equity += pnl
         if equity > peak:
             peak = equity
-        # Use a fixed initial capital base to avoid infinite MDD if peak drops below 0
-        dd = (peak - equity) / (1000000.0 + peak) 
+        dd = (peak - equity) / peak if peak > 0 else 0.0
         if dd > mdd:
             mdd = dd
     return mdd
 
-def run_mcpt(trades, n_permutations=10000):
-    if len(trades) < 2: return 0.0
-    actual_mdd = calculate_mdd(trades)
-    better_count = 0
-    pnl_array = np.array([t['pnl'] for t in trades])
-    
+
+def run_mcpt_mdd(parent_pnls: np.ndarray, n_permutations: int = 2000) -> float:
+    if len(parent_pnls) < 2:
+        return 1.0
+    actual_mdd = calculate_mdd(parent_pnls)
+    rng = np.random.default_rng(42)
+    worse_or_equal = 0
     for _ in range(n_permutations):
-        np.random.shuffle(pnl_array)
-        
-        peak = 0.0
-        mdd = 0.0
-        equity = 0.0
-        for pnl in pnl_array:
-            equity += pnl
-            if equity > peak:
-                peak = equity
-            dd = (peak - equity) / (1000000.0 + peak)
-            if dd > mdd:
-                mdd = dd
-                
-        # If random permutation has a WORSE (larger) MDD than actual, actual is better.
-        if mdd >= actual_mdd:
-            better_count += 1
-            
-    # p-value: probability that random permutation gets a BETTER (smaller) MDD than actual
-    return 1.0 - (better_count / n_permutations)
+        perm = rng.permutation(parent_pnls)
+        if calculate_mdd(perm) >= actual_mdd:
+            worse_or_equal += 1
+    return 1.0 - (worse_or_equal / n_permutations)
 
-def run_block_bootstrap(trades, block_size=10, n_bootstraps=10000):
-    n = len(trades)
-    if n < block_size: return 0, 0
-    
-    pnls = np.array([t['pnl'] for t in trades])
-    bootstrap_pnls = []
-    
-    num_blocks = n // block_size + 1
-    for _ in range(n_bootstraps):
-        # random start indices for blocks
-        starts = np.random.randint(0, n - block_size + 1, size=num_blocks)
-        sample = np.concatenate([pnls[s:s+block_size] for s in starts])[:n]
-        bootstrap_pnls.append(np.sum(sample))
-        
-    return np.percentile(bootstrap_pnls, 2.5), np.percentile(bootstrap_pnls, 97.5)
 
-if __name__ == '__main__':
-    df = prepare_data()
-    
+def run_block_bootstrap(parent_pnls: np.ndarray, block_size: int = 10, n_bootstraps: int = 5000):
+    n = len(parent_pnls)
+    if n == 0:
+        return 0.0, 0.0
+    eff_block = min(block_size, n)
+    rng = np.random.default_rng(42)
+    num_blocks = n // eff_block + 1
+    bootstrap_pnls = np.empty(n_bootstraps, dtype=float)
+    for b in range(n_bootstraps):
+        starts = rng.integers(0, n - eff_block + 1, size=num_blocks)
+        sample = np.concatenate([parent_pnls[s : s + eff_block] for s in starts])[:n]
+        bootstrap_pnls[b] = np.sum(sample)
+    return float(np.percentile(bootstrap_pnls, 2.5)), float(np.percentile(bootstrap_pnls, 97.5))
+
+
+def wfa_fold_worker(task):
+    fold_idx, is_rng, os_rng, df_is_raw, df_os_raw, combo_list = task
+    det = make_detector()
+    df_is_proc = det.process_1m_signals(df_is_raw, det.process_5m_structure(resample_to_5m(df_is_raw)))
+    df_os_proc = det.process_1m_signals(df_os_raw, det.process_5m_structure(resample_to_5m(df_os_raw)))
+
+    best_is_pnl = -float("inf")
+    best_flags = combo_list[0]
+    for flags in combo_list:
+        bt_is = Backtester(**flags)
+        bt_is.run(df_is_proc)
+        pnl_is = bt_is.balance - bt_is.initial_capital
+        if pnl_is > best_is_pnl:
+            best_is_pnl = pnl_is
+            best_flags = flags
+
+    bt_os = Backtester(**best_flags)
+    tr_os, _ = bt_os.run(df_os_proc)
+    os_pnl = bt_os.balance - bt_os.initial_capital
+
+    bt_os_rev = Backtester(**best_flags, intrabar_path="reverse_ohlc")
+    bt_os_rev.run(df_os_proc)
+    os_rev_pnl = bt_os_rev.balance - bt_os_rev.initial_capital
+    return fold_idx, is_rng, os_rng, best_flags, best_is_pnl, os_pnl, os_rev_pnl, len(StatsValidator._group_trades_by_position(tr_os))
+
+
+def main():
+    parser = argparse.ArgumentParser(description="SMC 64-combo statistical validation (parent-position & non-leaking WFA).")
+    parser.add_argument("--smoke", action="store_true", help="Run fast smoke test on tail slice.")
+    args = parser.parse_args()
+
+    df_raw, df_proc = prepare_raw_and_full(max_rows=15000 if args.smoke else 0)
+
     conds = {
-        'time_filter': [True, False],
-        'entry_mode': ['limit', 'market'],
-        'sl_mode': ['single', 'two_stage'],
-        'tp_mode': ['single', 'two_stage'],
-        'isq_mode': [True, False],
-        'add_on_mode': [False, True]
+        "time_filter": [True, False],
+        "entry_mode": ["limit", "market"],
+        "sl_mode": ["single", "two_stage"],
+        "tp_mode": ["single", "two_stage"],
+        "isq_mode": [True, False],
+        "add_on_mode": [False, True],
     }
-    
     keys = list(conds.keys())
-    combinations = list(itertools.product(*(conds[k] for k in keys)))
-    tasks = [(df, dict(zip(keys, c))) for c in combinations]
-    
-    print(f"啟動 {len(tasks)} 組回測 (1.5年資料)...")
+    combo_list = [dict(zip(keys, c)) for c in itertools.product(*(conds[k] for k in keys))]
+    tasks = [(df_proc, flags) for flags in combo_list]
+
+    print(f"啟動 {len(tasks)} 組回測...")
     results = []
-    with multiprocessing.Pool(processes=multiprocessing.cpu_count()) as pool:
+    with multiprocessing.Pool(processes=min(len(tasks), multiprocessing.cpu_count())) as pool:
         for r in pool.imap_unordered(worker, tasks):
             results.append(r)
             print(f"完成: {len(results)}/{len(tasks)}", end="\r")
-    print("\n回測完畢，開始統計驗證...\n")
-    
-    # 1. Bonferroni: 計算實質獨立組合數
-    # 將每組的 trade PNL 序列轉成 hashable tuple
+    print("\n回測完畢，開始母倉位統計驗證...\n")
+
     unique_trade_seqs = set()
     total_pnls = []
-    for flags, trades in results:
-        seq = tuple(round(t['pnl'], 2) for t in trades)
+    reporter = Reporter(output_dir=os.path.join(PROJECT_ROOT, "reports"))
+    for flags, trades, rev_pnl in results:
+        parent_pnls = group_parent_pnls(trades)
+        seq = tuple(round(float(p), 2) for p in parent_pnls)
         unique_trade_seqs.add(seq)
-        total_pnls.append((sum(t['pnl'] for t in trades), flags, trades))
-        
-    n_eff = len(unique_trade_seqs)
+        eq = [{"ts": df_proc["ts"].iloc[0], "equity": INITIAL_CAPITAL}] + [
+            {"ts": t["exit_time"], "equity": t["balance_after"]} for t in trades
+        ]
+        m = reporter.calculate_metrics(trades, eq, INITIAL_CAPITAL)
+        total_pnls.append((m["net_profit"], rev_pnl, flags, trades, parent_pnls, m))
+
+    n_eff = max(1, len(unique_trade_seqs))
     bonferroni_p = 0.05 / n_eff
-    print(f"【Bonferroni 校正】")
-    print(f"名目策略數: 64")
-    print(f"實質獨立策略數 (N_eff): {n_eff}")
+    print("【Bonferroni 校正】")
+    print(f"名目策略數: {len(combo_list)}")
+    print(f"實質獨立母倉位策略數 (N_eff): {n_eff}")
     print(f"修正後顯著水準: {bonferroni_p:.4f}\n")
-    
-    # 挑出最佳策略 前 10 名
+
     total_pnls.sort(key=lambda x: x[0], reverse=True)
-    
-    print(f"\n================= 最佳 10 組參數之統計驗證 =================")
+    validator = StatsValidator()
+
+    print("================= 最佳 10 組參數之母倉位統計驗證 =================")
+    n_perm = 200 if args.smoke else 2000
+    n_boot = 500 if args.smoke else 5000
     for rank in range(min(10, len(total_pnls))):
-        best_pnl, best_flags, best_trades = total_pnls[rank]
-        print(f"\n【Top {rank+1} 策略表現 (1.5年)】")
+        best_pnl, rev_pnl, best_flags, best_trades, parent_pnls, m = total_pnls[rank]
+        print(f"\n【Top {rank+1} 策略表現】")
         print(f"參數: {best_flags}")
-        print(f"總獲利: {best_pnl:,.0f} NTD, 交易筆數: {len(best_trades)}")
-        
-        # 2. Block Bootstrap
-        ci_lower, ci_upper = run_block_bootstrap(best_trades, block_size=10)
-        print(f"  [Block Bootstrap N=10000, block=10]")
-        print(f"  95% 獲利信賴區間: [{ci_lower:,.0f}, {ci_upper:,.0f}] NTD")
-        if ci_lower > 0:
-            print("  -> 通過檢定 (95% 信心水準下獲利大於 0)")
-        else:
-            print("  -> 未通過檢定 (區間跨過 0，獲利可能來自雜訊)")
-            
-        # 3. MCPT (Monte Carlo Permutation Test on MDD)
-        mcpt_p = run_mcpt(best_trades)
-        print(f"  [MCPT 蒙地卡羅重排檢定 on MDD]")
-        print(f"  實際 MDD 顯著性 p-value: {mcpt_p:.4f}")
-        if mcpt_p < bonferroni_p:
-            print("  -> 通過檢定 (MDD 優異並非偶然，具備實質抗跌序列)")
-        else:
-            print("  -> 未通過檢定 (此 MDD 在隨機重排中很容易出現)")
-            
-    # 4. WFA (Walk-Forward Analysis)
-    print(f"\n【WFA 滾動前向分析 (Walk-Forward Analysis)】")
-    # 將 18 個月切為: IS(3個月) -> OS(1個月), 每次往前捲動 1 個月
-    # 共可切出 14 摺
-    min_date = df['ts'].min()
+        print(
+            f"OHLC 淨利: {best_pnl:+,.0f} NTD | reverse_ohlc 淨利: {rev_pnl:+,.0f} NTD | "
+            f"母倉位: {m['total_trades']} 筆 ({m.get('total_legs', 0)} 腿) | 勝率: {m['win_rate']}% | PF: {m['profit_factor']} | MDD: {m['max_drawdown_pct']}%"
+        )
+
+        ci_lower, ci_upper = run_block_bootstrap(parent_pnls, block_size=10, n_bootstraps=n_boot)
+        print(f"  [母倉位 Block Bootstrap N={n_boot}, block=10] 95% CI: [{ci_lower:+,.0f}, {ci_upper:+,.0f}] NTD -> {'通過' if ci_lower > 0 else '未通過'}")
+
+        mcpt_dir = validator.run_mcpt(best_trades, num_permutations=n_perm)
+        mcpt_mdd_p = run_mcpt_mdd(parent_pnls, n_permutations=n_perm)
+        print(
+            f"  [母倉位 MCPT] 方向排列 p={mcpt_dir['p_value']:.4f} ({'通過' if mcpt_dir['p_value'] < bonferroni_p else '未通過'}) | "
+            f"MDD 順序排列 p={mcpt_mdd_p:.4f} ({'通過' if mcpt_mdd_p < bonferroni_p else '未通過'})"
+        )
+
+    print("\n【WFA 獨立滾動前向分析 (無跨摺狀態洩漏)】")
+    min_date = df_raw["ts"].min()
+    max_date = df_raw["ts"].max()
+    fold_tasks = []
+    if args.smoke:
+        total_span = len(df_raw)
+        step = total_span // 4
+        for idx in range(2):
+            is_slice = df_raw.iloc[idx * step : idx * step + step * 2].reset_index(drop=True)
+            os_slice = df_raw.iloc[idx * step + step * 2 : idx * step + step * 3].reset_index(drop=True)
+            if len(is_slice) > 100 and len(os_slice) > 50:
+                is_rng = f"{is_slice['ts'].min().strftime('%Y-%m-%d')}~{is_slice['ts'].max().strftime('%m-%d')}"
+                os_rng = f"{os_slice['ts'].min().strftime('%Y-%m-%d')}~{os_slice['ts'].max().strftime('%m-%d')}"
+                fold_tasks.append((idx + 1, is_rng, os_rng, is_slice, os_slice, combo_list))
+    else:
+        for i in range(14):
+            is_start = min_date + pd.DateOffset(months=i)
+            is_end = is_start + pd.DateOffset(months=3)
+            os_start = is_end
+            os_end = os_start + pd.DateOffset(months=1)
+            if os_start >= max_date:
+                break
+            is_slice = df_raw[(df_raw["ts"] >= is_start) & (df_raw["ts"] < is_end)].reset_index(drop=True)
+            os_slice = df_raw[(df_raw["ts"] >= os_start) & (df_raw["ts"] < os_end)].reset_index(drop=True)
+            if len(is_slice) > 100 and len(os_slice) > 50:
+                is_rng = f"{is_slice['ts'].min().strftime('%Y-%m-%d')}~{is_slice['ts'].max().strftime('%m-%d')}"
+                os_rng = f"{os_slice['ts'].min().strftime('%Y-%m-%d')}~{os_slice['ts'].max().strftime('%m-%d')}"
+                fold_tasks.append((i + 1, is_rng, os_rng, is_slice, os_slice, combo_list))
+
+    wfa_results = []
+    if fold_tasks:
+        with multiprocessing.Pool(processes=min(len(fold_tasks), multiprocessing.cpu_count())) as pool:
+            wfa_results = pool.map(wfa_fold_worker, fold_tasks)
+
+    print("Fold | IS Window              | OS Window              | IS PNL      | OS PNL      | OS Rev PNL  | OS Trades | 最優參數")
+    print("-" * 120)
     wfa_os_pnls = []
-    
-    print("Fold | IS Window              | OS Window              | OS PNL")
-    print("-" * 70)
-    
-    # Pre-parse trade dates for all combinations to speed up
-    parsed_results = []
-    for flags, trades in results:
-        trade_dates = np.array([t['exit_time'] for t in trades])
-        trade_pnls = np.array([t['pnl'] for t in trades])
-        parsed_results.append((flags, trade_dates, trade_pnls))
-        
-    for i in range(14):
-        is_start = min_date + pd.DateOffset(months=i)
-        is_end = is_start + pd.DateOffset(months=3)
-        os_start = is_end
-        os_end = os_start + pd.DateOffset(months=1)
-        
-        best_is_pnl = -float('inf')
-        best_idx = -1
-        
-        for idx, (flags, t_dates, t_pnls) in enumerate(parsed_results):
-            mask_is = (t_dates >= is_start) & (t_dates < is_end)
-            is_pnl = t_pnls[mask_is].sum()
-            if is_pnl > best_is_pnl:
-                best_is_pnl = is_pnl
-                best_idx = idx
-                
-        # 測試在 OS
-        best_flags, t_dates, t_pnls = parsed_results[best_idx]
-        mask_os = (t_dates >= os_start) & (t_dates < os_end)
-        os_pnl = t_pnls[mask_os].sum() if len(t_pnls[mask_os]) > 0 else 0
+    wfa_os_rev_pnls = []
+    for fold_idx, is_rng, os_rng, best_flags, is_pnl, os_pnl, os_rev_pnl, os_trades in sorted(wfa_results, key=lambda x: x[0]):
         wfa_os_pnls.append(os_pnl)
-        
-        print(f" {i+1:02d}  | {is_start.strftime('%Y-%m')} ~ {is_end.strftime('%Y-%m')} | {os_start.strftime('%Y-%m')} ~ {os_end.strftime('%Y-%m')} | {os_pnl:,.0f} | 參數: {best_flags}")
-        
-    wfa_total = sum(wfa_os_pnls)
-    win_folds = sum(1 for p in wfa_os_pnls if p > 0)
-    print("-" * 70)
-    print(f"WFA 樣本外總獲利: {wfa_total:,.0f} NTD")
-    print(f"WFA 摺數勝率: {win_folds}/14 ({(win_folds/14)*100:.1f}%)")
+        wfa_os_rev_pnls.append(os_rev_pnl)
+        print(f" {fold_idx:02d}  | {is_rng:<22} | {os_rng:<22} | {is_pnl:>+10,.0f} | {os_pnl:>+10,.0f} | {os_rev_pnl:>+10,.0f} | {os_trades:>9} | {best_flags}")
+
+    if wfa_os_pnls:
+        win_folds = sum(1 for p in wfa_os_pnls if p > 0)
+        print("-" * 120)
+        print(f"WFA 樣本外總獲利 (ohlc): {sum(wfa_os_pnls):+,.0f} NTD | (reverse_ohlc): {sum(wfa_os_rev_pnls):+,.0f} NTD")
+        print(f"WFA 摺數勝率: {win_folds}/{len(wfa_os_pnls)} ({(win_folds / len(wfa_os_pnls)) * 100:.1f}%)")
+
+
+if __name__ == "__main__":
+    main()

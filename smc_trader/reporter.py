@@ -50,20 +50,31 @@ class Reporter:
         df_trades = pd.DataFrame(trades)
         df_equity = pd.DataFrame(equity_curve)
 
-        total_trades = len(df_trades)
-        wins = df_trades[df_trades['pnl'] > 0]
-        losses = df_trades[df_trades['pnl'] <= 0]
+        total_legs = len(df_trades)
+        if "position_id" in df_trades.columns and (df_trades["position_id"].fillna(0) >= 1).any():
+            valid_mask = df_trades["position_id"].fillna(0) >= 1
+            grouped_pnls = df_trades.loc[valid_mask].groupby("position_id", sort=False)["pnl"].sum()
+            if (~valid_mask).any():
+                eval_pnls = pd.concat([grouped_pnls, df_trades.loc[~valid_mask, "pnl"]], ignore_index=True)
+            else:
+                eval_pnls = grouped_pnls
+        else:
+            eval_pnls = df_trades["pnl"]
+
+        total_trades = len(eval_pnls)
+        wins = eval_pnls[eval_pnls > 0]
+        losses = eval_pnls[eval_pnls <= 0]
         total_wins = len(wins)
         total_losses = len(losses)
 
         win_rate = (total_wins / total_trades) * 100 if total_trades > 0 else 0.0
 
-        total_gain = wins['pnl'].sum() if total_wins > 0 else 0.0
-        total_loss = abs(losses['pnl'].sum()) if total_losses > 0 else 0.0
+        total_gain = wins.sum() if total_wins > 0 else 0.0
+        total_loss = abs(losses.sum()) if total_losses > 0 else 0.0
         profit_factor = total_gain / total_loss if total_loss > 0 else (float('inf') if total_gain > 0 else 1.0)
 
-        avg_gain = wins['pnl'].mean() if total_wins > 0 else 0.0
-        avg_loss = abs(losses['pnl'].mean()) if total_losses > 0 else 0.0
+        avg_gain = wins.mean() if total_wins > 0 else 0.0
+        avg_loss = abs(losses.mean()) if total_losses > 0 else 0.0
         avg_rr = avg_gain / avg_loss if avg_loss > 0 else (float('inf') if avg_gain > 0 else 0.0)
 
         df_equity['peak'] = df_equity['equity'].cummax()
@@ -78,6 +89,7 @@ class Reporter:
 
         return {
             'total_trades': total_trades,
+            'total_legs': total_legs,
             'win_rate': round(win_rate, 2),
             'avg_rr': round(avg_rr, 2) if avg_rr != float('inf') else "Infinity",
             'profit_factor': round(profit_factor, 2) if profit_factor != float('inf') else "Infinity",

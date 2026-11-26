@@ -38,16 +38,17 @@ class SMCDetector:
         """
         滾動檢測 Swing High 與 Swing Low。
         注意：第 i 根 K 棒的 Swing 狀態，只有在第 i + window 根 K 棒收盤時才能被「確認」。
+        使用位置索引的 numpy 陣列賦值，避免非 0-based 切片索引呼叫 .at[i, ...] 時產生越界列。
         """
         df = df.copy()
-        df['is_swing_high'] = False
-        df['is_swing_low'] = False
-        df['swing_high_val'] = np.nan
-        df['swing_low_val'] = np.nan
+        n = len(df)
+        is_sh_arr = np.zeros(n, dtype=bool)
+        is_sl_arr = np.zeros(n, dtype=bool)
+        sh_val_arr = np.full(n, np.nan)
+        sl_val_arr = np.full(n, np.nan)
 
         highs = df['high'].values
         lows = df['low'].values
-        n = len(df)
 
         for i in range(window, n - window):
             val_h = highs[i]
@@ -68,13 +69,39 @@ class SMCDetector:
                     break
 
             if is_sh:
-                df.at[i, 'is_swing_high'] = True
-                df.at[i, 'swing_high_val'] = val_h
+                is_sh_arr[i] = True
+                sh_val_arr[i] = val_h
             if is_sl:
-                df.at[i, 'is_swing_low'] = True
-                df.at[i, 'swing_low_val'] = val_l
+                is_sl_arr[i] = True
+                sl_val_arr[i] = val_l
 
+        df['is_swing_high'] = is_sh_arr
+        df['is_swing_low'] = is_sl_arr
+        df['swing_high_val'] = sh_val_arr
+        df['swing_low_val'] = sl_val_arr
         return df
+
+    @staticmethod
+    def _is_settlement_rollover(ts_series: pd.Series, close_series: Optional[pd.Series] = None) -> pd.Series:
+        """偵測台指期每月結算換月（第三個星期三 13:29 -> 13:30 bar-START，或跨 13:29->13:30 劇烈跳價）。"""
+        if len(ts_series) == 0:
+            return pd.Series(False, index=ts_series.index, dtype=bool)
+        ts = pd.to_datetime(ts_series)
+        prev_ts = ts.shift(1)
+        same_day = ts.dt.date == prev_ts.dt.date
+        is_third_wed = (ts.dt.weekday == 2) & (ts.dt.day >= 15) & (ts.dt.day <= 21)
+        crossed_1330 = same_day & (prev_ts.dt.time < datetime.time(13, 30)) & (ts.dt.time >= datetime.time(13, 30))
+        rollover = is_third_wed & crossed_1330
+        if close_series is not None:
+            crossed_window = (
+                same_day
+                & (prev_ts.dt.time >= datetime.time(13, 25))
+                & (prev_ts.dt.time < datetime.time(13, 32))
+                & (ts.dt.time >= datetime.time(13, 30))
+            )
+            big_jump = (close_series - close_series.shift(1)).abs() > 180.0
+            rollover = rollover | (crossed_window & big_jump)
+        return rollover.fillna(False)
 
     def process_5m_structure(self, df_5m: pd.DataFrame) -> pd.DataFrame:
         """
@@ -82,6 +109,7 @@ class SMCDetector:
         BOS 定義：實體 K 棒收盤突破前一個「已確認的」Swing High/Low 一段動態緩衝距離
         （5M ATR-based，波動大時自動放寬、波動小時自動收緊）。
         """
+        df_5m = df_5m.sort_values('ts').reset_index(drop=True)
         df_5m = self.detect_swings(df_5m, self.swing_window_5m)
         
         # 用於追踪目前已確認的 Swing High/Low
@@ -94,9 +122,10 @@ class SMCDetector:
         # [NEW] 5M ATR：作為動態緩衝的基礎。用 5M 自己的 high/low/close 算 True Range，
         # 再取 rolling mean。ATR 不足（資料剛開始還不夠 atr_5m_period 根）時為 NaN，
         # 迴圈裡會 fallback 用 self.pullback_buffer_pts 這個固定值。
-        # Reset ATR at each actual data session. Grouping only by day/night
-        # would still bridge one night session to the next night session.
-        session_id_5m = df_5m['ts'].diff().gt(pd.Timedelta(minutes=15)).cumsum()
+        # Reset ATR at each actual data session and settlement rollover.
+        rollover_5m = self._is_settlement_rollover(df_5m['ts'], df_5m['close'])
+        session_break_5m = df_5m['ts'].diff().gt(pd.Timedelta(minutes=15)) | rollover_5m
+        session_id_5m = session_break_5m.cumsum()
         prev_close_5m = df_5m.groupby(session_id_5m)['close'].shift(1)
         tr1 = df_5m['high'] - df_5m['low']
         tr2 = (df_5m['high'] - prev_close_5m).abs()
@@ -139,10 +168,23 @@ class SMCDetector:
         active_break_level_arr = np.full(len(df_5m), np.nan)
         trend_arr = []
 
+        rollover_5m_arr = rollover_5m.values
+        last_rollover_idx = 0
+
         for i in range(len(df_5m)):
+            # 結算換月時重置跨合約結構與消耗狀態，避免近月/次月價差製造假 BOS
+            if rollover_5m_arr[i]:
+                current_trend = "NONE"
+                active_break_level = np.nan
+                consumed_sh = np.nan
+                consumed_sl = np.nan
+                last_sh = np.nan
+                last_sl = np.nan
+                last_rollover_idx = i
+
             # 檢索是否有新的 Swing 點在 i - swing_window_5m 被確認
             confirm_idx = i - self.swing_window_5m
-            if confirm_idx >= 0:
+            if confirm_idx >= last_rollover_idx:
                 if is_sh_arr[confirm_idx]:
                     last_sh = highs[confirm_idx]
                 if is_sl_arr[confirm_idx]:
@@ -174,15 +216,17 @@ class SMCDetector:
             )
 
             if fresh_bullish_bos:
-                # 向上 BOS（新高突破，含反轉或創新高延續兩種情況）
+                # 向上 BOS（新高突破，含反轉或創新高延續兩種情況）；直接反轉時須重置對向 consumed_sl
                 current_trend = "BULLISH"
                 active_break_level = last_sh
                 consumed_sh = last_sh
+                consumed_sl = np.nan
             elif fresh_bearish_bos:
-                # 向下 BOS（新低突破，含反轉或創新低延續兩種情況）
+                # 向下 BOS（新低突破，含反轉或創新低延續兩種情況）；直接反轉時須重置對向 consumed_sh
                 current_trend = "BEARISH"
                 active_break_level = last_sl
                 consumed_sl = last_sl
+                consumed_sh = np.nan
             else:
                 # 沒有新的 BOS 發生時，檢查是否發生「深幅回檔」，趨勢降級為 NONE
                 if current_trend == "BULLISH" and not np.isnan(active_break_level) and closes[i] < (active_break_level - dynamic_buffer):
@@ -208,7 +252,8 @@ class SMCDetector:
         """
         在 1M K 線上辨識 Liquidity Sweep、MSS、FVG、OB 和 CISD，並融入對齊的 5M 大結構趨勢。
         """
-        # 1. 計算 1M Swing High/Low
+        # 1. 計算 1M Swing High/Low（先確保時間排序與 0-based 索引）
+        df_1m = df_1m.sort_values('ts').reset_index(drop=True)
         df_1m = self.detect_swings(df_1m, self.swing_window_1m)
         
         # 2. 將 5M 大趨勢對齊到 1M
@@ -218,16 +263,20 @@ class SMCDetector:
         # 通常 Resample 得到的 5M 時間戳如 09:00:00，其代表 [09:00, 09:04] 這段期間
         # 該 5M K 線在 09:05:00 之後的 1M K 線才能被正式存取其狀態
         df_5m_lookup = df_5m_processed[['ts', 'trend_5m', 'confirmed_swing_high', 'confirmed_swing_low', 'active_break_level']].copy()
-        # 動態計算 5M K 線的實際跨度，自適應 Mock 模式 (50秒) 與真實模式 (5分鐘)
-        if len(df_5m_lookup) >= 2:
-            time_diff = df_5m_lookup['ts'].diff().median()
-            # 若 median 計算出合理值則使用，否則 fallback
-            close_delta = time_diff if not pd.isnull(time_diff) else pd.Timedelta(minutes=5)
-        else:
-            close_delta = pd.Timedelta(minutes=5)
+        # 偵測 1M/5M 時間尺度（<=15s mock 加速模式為 50s，否則一律 5min），避免跨越休市 gap 時 median() 失準
+        is_mock_scale = False
+        if len(df_1m) >= 2:
+            dt_1m = pd.to_datetime(df_1m['ts']).diff().dropna()
+            if len(dt_1m) and dt_1m.median() <= pd.Timedelta(seconds=15):
+                is_mock_scale = True
+        if not is_mock_scale and len(df_5m_lookup) >= 2:
+            dt_5m = pd.to_datetime(df_5m_lookup['ts']).sort_values().diff().dropna()
+            if len(dt_5m) and dt_5m.min() <= pd.Timedelta(seconds=60):
+                is_mock_scale = True
+        close_delta = pd.Timedelta(seconds=50) if is_mock_scale else pd.Timedelta(minutes=5)
             
         # 計算此根 5M K 線收盤的 1M 時間
-        df_5m_lookup['close_1m_ts'] = df_5m_lookup['ts'] + close_delta
+        df_5m_lookup['close_1m_ts'] = pd.to_datetime(df_5m_lookup['ts']) + close_delta
         df_5m_lookup = df_5m_lookup.sort_values('close_1m_ts').reset_index(drop=True)
 
         # 注意：不可用「時間戳記完全相等」比對來對齊 (原本用 dict 查表的做法)。
@@ -237,6 +286,7 @@ class SMCDetector:
         # 會導致 trend_5m 在對齊失敗後「凍結」在最後一次命中的值。
         # 改用 merge_asof(direction='backward')：為每根 1M K 棒找出「時間 <= 自己」
         # 的最後一根已收盤 5M K 棒，同樣不會用到尚未收盤的 5M 資料，維持無未來函數。
+        df_1m['ts'] = pd.to_datetime(df_1m['ts'])
         df_1m = df_1m.sort_values('ts').reset_index(drop=True)
         # 若 df_1m 已帶有先前呼叫留下的 trend_5m 欄位（例如 Walk-Forward 對同一份
         # 已處理過的資料重新切片、再次呼叫本函式），先移除舊欄位，
@@ -264,9 +314,11 @@ class SMCDetector:
         # A session is a continuous run of bars. This resets rolling indicators
         # after the day/night break and after a missing-data gap, including the
         # overnight gap between consecutive Night sessions.
+        rollover_1m = self._is_settlement_rollover(df_1m['ts'], df_1m['close'])
         session_break = (
             df_1m['ts'].diff().gt(pd.Timedelta(minutes=15))
             | df_1m['session_type'].ne(df_1m['session_type'].shift(1))
+            | rollover_1m
         )
         session_id_1m = session_break.cumsum()
 
@@ -284,9 +336,10 @@ class SMCDetector:
         tr3 = (df_1m['low'] - prev_close).abs()
         df_1m['tr'] = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
         
-        # 隔離日夜盤的 ATR 均線計算，避免早盤高波動影響夜盤初期的波動率判定
+        # 隔離日夜盤的 ATR 均線計算，使用完整 atr_period 視窗避免 08:45 開盤單根尖峰拉高 atr_ma
+        # 初始 NaN 期間維持 is_volatile = True，確保短資料測試相容
         df_1m['atr'] = df_1m.groupby(session_id_1m)['tr'].transform(
-            lambda x: x.rolling(window=self.atr_period, min_periods=1).mean()
+            lambda x: x.rolling(window=self.atr_period, min_periods=self.atr_period).mean()
         )
         df_1m['atr_ma'] = df_1m.groupby(session_id_1m)['atr'].transform(
             lambda x: x.rolling(window=self.atr_ma_period, min_periods=1).mean()
@@ -346,10 +399,25 @@ class SMCDetector:
         sweep_high_active = False
         sweep_high_idx = -1
 
+        rollover_1m_arr = rollover_1m.values
+        last_rollover_1m_idx = 0
+
         for i in range(len(df_1m)):
+            # 結算換月時重置 1M 結構與既有 OB，避免舊合約價格污染新合約
+            if rollover_1m_arr[i]:
+                last_sh_1m = np.nan
+                last_sl_1m = np.nan
+                leg_high_1m = np.nan
+                leg_low_1m = np.nan
+                last_bullish_ob = None
+                last_bearish_ob = None
+                sweep_low_active = False
+                sweep_high_active = False
+                last_rollover_1m_idx = i
+
             # 1. 檢索是否有新的 1M Swing 點在 i - swing_window_1m 被確認
             confirm_idx = i - self.swing_window_1m
-            if confirm_idx >= 0:
+            if confirm_idx >= last_rollover_1m_idx:
                 if is_sh_1m[confirm_idx]:
                     last_sh_1m = highs[confirm_idx]
                     if np.isnan(leg_high_1m) or last_sh_1m > leg_high_1m:
@@ -361,12 +429,12 @@ class SMCDetector:
 
             # 2. 檢測 FVG (第 i 根，看 i-2 與 i 之間的缺口)
             # 多頭 FVG: i-2 的 High < i 的 Low
-            if i >= 2 and highs[i-2] < lows[i]:
+            if i >= last_rollover_1m_idx + 2 and highs[i-2] < lows[i]:
                 df_1m.at[i, 'bullish_fvg_low'] = highs[i-2]
                 df_1m.at[i, 'bullish_fvg_high'] = lows[i]
             
             # 空頭 FVG: i-2 的 Low > i 的 High
-            if i >= 2 and lows[i-2] > highs[i]:
+            if i >= last_rollover_1m_idx + 2 and lows[i-2] > highs[i]:
                 df_1m.at[i, 'bearish_fvg_low'] = highs[i]
                 df_1m.at[i, 'bearish_fvg_high'] = lows[i-2]
 
@@ -412,6 +480,12 @@ class SMCDetector:
             if not sweep_high_active and not np.isnan(last_sl_1m) and closes[i] < last_sl_1m:
                 leg_high_1m = np.nan
 
+            # 保存進入本根前的既有 OB，供 CISD 檢查與舊 OB 緩解判定使用
+            prev_bullish_ob = last_bullish_ob
+            prev_bearish_ob = last_bearish_ob
+            new_bullish_ob: Optional[Tuple[float, float]] = None
+            new_bearish_ob: Optional[Tuple[float, float]] = None
+
             # 4. 檢測 MSS / CHoCH (結構轉換)
             # Bullish MSS: 當 sweep_low_active 且實體收盤價突破「在此之前已確認」的 1M Swing High
             if sweep_low_active and not np.isnan(last_sh_1m) and closes[i] > last_sh_1m:
@@ -427,17 +501,18 @@ class SMCDetector:
                 # 確定 Bullish OB：在 MSS 突破前（即 sweep_low_idx 到 i 之間）最後一根陰線 (Close < Open)
                 # 若無陰線，則取該區段的最低 K 棒
                 ob_low, ob_high = np.nan, np.nan
-                for idx in range(i, sweep_low_idx - 1, -1):
+                start_search = max(last_rollover_1m_idx, sweep_low_idx)
+                for idx in range(i, start_search - 1, -1):
                     if idx >= 0 and closes[idx] < opens[idx]:
                         ob_low = lows[idx]
                         ob_high = highs[idx]
                         break
                 if np.isnan(ob_low): # 如果沒陰線，用最低那根
-                    min_idx = sweep_low_idx + np.argmin(lows[sweep_low_idx:i+1])
+                    min_idx = start_search + np.argmin(lows[start_search:i+1])
                     ob_low = lows[min_idx]
                     ob_high = highs[min_idx]
                 
-                last_bullish_ob = (ob_low, ob_high)
+                new_bullish_ob = (ob_low, ob_high)
 
             # Bearish MSS: 當 sweep_high_active 且實體收盤價跌破「在此之前已確認」的 1M Swing Low
             if sweep_high_active and not np.isnan(last_sl_1m) and closes[i] < last_sl_1m:
@@ -449,74 +524,70 @@ class SMCDetector:
                 
                 # 確定 Bearish OB：在 MSS 突破前最後一根陽線 (Close > Open)
                 ob_low, ob_high = np.nan, np.nan
-                for idx in range(i, sweep_high_idx - 1, -1):
+                start_search = max(last_rollover_1m_idx, sweep_high_idx)
+                for idx in range(i, start_search - 1, -1):
                     if idx >= 0 and closes[idx] > opens[idx]:
                         ob_low = lows[idx]
                         ob_high = highs[idx]
                         break
                 if np.isnan(ob_low):
-                    max_idx = sweep_high_idx + np.argmax(highs[sweep_high_idx:i+1])
+                    max_idx = start_search + np.argmax(highs[start_search:i+1])
                     ob_low = lows[max_idx]
                     ob_high = highs[max_idx]
                 
-                last_bearish_ob = (ob_low, ob_high)
+                new_bearish_ob = (ob_low, ob_high)
 
-            # 5. OB 失效 (Mitigation) 檢查與更新
-            # 如果價格跌破 Bullish OB 的下緣，則該 OB 被「緩解 / 破壞」，宣告失效
-            if last_bullish_ob is not None and lows[i] < last_bullish_ob[0]:
+            # 5. 檢測 CISD (價格交付改變) — 必須在舊 OB 被 mitigation 清空前先對既有對立 OB 判定
+            bar_time = df_1m['ts'].iloc[i].time()
+            is_cisd_time_valid = (datetime.time(9, 0) <= bar_time <= datetime.time(11, 0))
+
+            # Bullish CISD: 實體收盤突破既有對立 (Bearish) OB 上緣，且伴隨爆量與多頭 FVG 形成
+            if prev_bearish_ob is not None and closes[i] > prev_bearish_ob[1]:
+                has_bullish_fvg = (i >= last_rollover_1m_idx + 2 and highs[i-2] < lows[i])
+                if is_vol_spike[i] and has_bullish_fvg and is_cisd_time_valid:
+                    df_1m.at[i, 'cisd_bullish'] = True
+                    # 重新定義新的強勢 Bullish OB：為此次引發 CISD 突破的爆量陽線之前的那根陰線
+                    ob_low, ob_high = np.nan, np.nan
+                    for idx in range(i, max(last_rollover_1m_idx - 1, i - 5), -1):
+                        if idx >= 0 and closes[idx] < opens[idx]:
+                            ob_low = lows[idx]
+                            ob_high = highs[idx]
+                            break
+                    if not np.isnan(ob_low):
+                        new_bullish_ob = (ob_low, ob_high)
+
+            # Bearish CISD: 實體收盤跌破既有對立 (Bullish) OB 下緣，且伴隨爆量與空頭 FVG 形成
+            if prev_bullish_ob is not None and closes[i] < prev_bullish_ob[0]:
+                has_bearish_fvg = (i >= last_rollover_1m_idx + 2 and lows[i-2] > highs[i])
+                if is_vol_spike[i] and has_bearish_fvg and is_cisd_time_valid:
+                    df_1m.at[i, 'cisd_bearish'] = True
+                    # 重新定義新的強勢 Bearish OB
+                    ob_low, ob_high = np.nan, np.nan
+                    for idx in range(i, max(last_rollover_1m_idx - 1, i - 5), -1):
+                        if idx >= 0 and closes[idx] > opens[idx]:
+                            ob_low = lows[idx]
+                            ob_high = highs[idx]
+                            break
+                    if not np.isnan(ob_low):
+                        new_bearish_ob = (ob_low, ob_high)
+
+            # 6. OB 失效 (Mitigation) 檢查與更新（當根由 MSS/CISD 新建的 OB 不可在當根自我緩解）
+            if new_bullish_ob is not None:
+                last_bullish_ob = new_bullish_ob
+            elif last_bullish_ob is not None and lows[i] < last_bullish_ob[0]:
                 last_bullish_ob = None
-                
-            # 如果價格突破 Bearish OB 的上緣，則該 OB 被「緩解 / 破壞」，宣告失效
-            if last_bearish_ob is not None and highs[i] > last_bearish_ob[1]:
+
+            if new_bearish_ob is not None:
+                last_bearish_ob = new_bearish_ob
+            elif last_bearish_ob is not None and highs[i] > last_bearish_ob[1]:
                 last_bearish_ob = None
 
-            # 將最新確定且尚未失效的 OB 記錄到 DataFrame 中
+            # 7. 將當根最終有效 OB 記錄到 DataFrame 中
             if last_bullish_ob is not None:
                 df_1m.at[i, 'bullish_ob_low'] = last_bullish_ob[0]
                 df_1m.at[i, 'bullish_ob_high'] = last_bullish_ob[1]
             if last_bearish_ob is not None:
                 df_1m.at[i, 'bearish_ob_low'] = last_bearish_ob[0]
                 df_1m.at[i, 'bearish_ob_high'] = last_bearish_ob[1]
-
-            # 5. 檢測 CISD (價格交付改變)
-            # 取得當前 K 棒的時間，限制只能在 09:00 到 11:00 之間觸發 CISD
-            bar_time = df_1m['ts'].iloc[i].time()
-            is_cisd_time_valid = (datetime.time(9, 0) <= bar_time <= datetime.time(11, 0))
-
-            # Bullish CISD: 實體收盤突破對立 (Bearish) OB 的最高點，且伴隨成交量爆量 (is_vol_spike) 及當前有 FVG 形成
-            # 這裡的對立 OB 是 last_bearish_ob
-            if last_bearish_ob is not None and closes[i] > last_bearish_ob[1]:
-                # 伴隨爆量與 FVG 形成
-                has_bullish_fvg = (i >= 2 and highs[i-2] < lows[i])
-                if is_vol_spike[i] and has_bullish_fvg and is_cisd_time_valid:
-                    df_1m.at[i, 'cisd_bullish'] = True
-                    # 重新定義新的強勢 Bullish OB：為此次引發 CISD 突破的爆量陽線之前的那根陰線
-                    ob_low, ob_high = np.nan, np.nan
-                    for idx in range(i, max(-1, i-5), -1):
-                        if closes[idx] < opens[idx]:
-                            ob_low = lows[idx]
-                            ob_high = highs[idx]
-                            break
-                    if not np.isnan(ob_low):
-                        last_bullish_ob = (ob_low, ob_high)
-                        df_1m.at[i, 'bullish_ob_low'] = ob_low
-                        df_1m.at[i, 'bullish_ob_high'] = ob_high
-
-            # Bearish CISD: 實體收盤跌破對立 (Bullish) OB 的最低點，且伴隨成交量爆量及當前有 FVG 形成
-            if last_bullish_ob is not None and closes[i] < last_bullish_ob[0]:
-                has_bearish_fvg = (i >= 2 and lows[i-2] > highs[i])
-                if is_vol_spike[i] and has_bearish_fvg and is_cisd_time_valid:
-                    df_1m.at[i, 'cisd_bearish'] = True
-                    # 重新定義新的強勢 Bearish OB
-                    ob_low, ob_high = np.nan, np.nan
-                    for idx in range(i, max(-1, i-5), -1):
-                        if closes[idx] > opens[idx]:
-                            ob_low = lows[idx]
-                            ob_high = highs[idx]
-                            break
-                    if not np.isnan(ob_low):
-                        last_bearish_ob = (ob_low, ob_high)
-                        df_1m.at[i, 'bearish_ob_low'] = ob_low
-                        df_1m.at[i, 'bearish_ob_high'] = ob_high
 
         return df_1m

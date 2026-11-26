@@ -16,6 +16,7 @@ SMC Trading 統一日誌模組。
 
 import os
 import sys
+import copy
 import logging
 import datetime
 from pathlib import Path
@@ -47,13 +48,14 @@ logging.Logger.signal = _signal
 
 
 class AnsiStripFormatter(logging.Formatter):
-    """移除 ANSI 色碼，用於檔案輸出"""
+    """移除 ANSI 色碼，用於檔案輸出（複製 LogRecord 避免就地污染其他 handler）"""
     import re
     _ansi_re = re.compile(r'\033\[[0-9;]*m')
 
     def format(self, record):
-        record.msg = self._ansi_re.sub('', str(record.msg))
-        return super().format(record)
+        rec = copy.copy(record)
+        rec.msg = self._ansi_re.sub('', str(rec.msg))
+        return super().format(rec)
 
 
 class ColorConsoleFormatter(logging.Formatter):

@@ -13,10 +13,10 @@ SHIOAJI_SIMULATION = os.getenv("SHIOAJI_SIMULATION", "true").lower() == "true"
 
 
 # --- 交易商品設定 ---
-# 台指期近月通常在 Shioaji 的合約代碼為 "MTX" 加上年月，如 "MTX202607"
-# 或者是 "MTXR1" 代表近一月 (通常用於連續 K 線撈取，具體依 API 支援為準)
-TARGET_SYMBOL = "MTX"
-CONTRACT_CODE = "MTXR1" # 預設使用近一月連續月
+# 台指期微台近月通常在 Shioaji 的合約代碼為 "MXF" 加上年月，如 "MXF202607"
+# 或者是 "MXFR1" 代表近一月連續月 (Mini-TAIEX / 微台，具體依 API 支援為準)
+TARGET_SYMBOL = "MXF"
+CONTRACT_CODE = "MXFR1" # 預設使用微台近一月連續月
 
 # --- SMC 策略參數設定 ---
 # 5M 大結構參數
@@ -31,10 +31,20 @@ INITIAL_CAPITAL = 1000000.0  # 初始資金：1,000,000 NTD
 FUTURES_POINT_VALUE = 50.0   # 台指期小台每點價值：50 NTD (大台為 200，此處預設為小台)
 SLIPPAGE_POINTS = 2.0        # 每筆交易單邊滑價點數 (來回共 4 點)
 COMMISSION_FEE = 20.0        # 每筆交易單邊手續費 NTD (小台來回預估共 40 元)
-DEFAULT_RR = 4.8             # 預設風險報酬比 (Risk-Reward Ratio)
-MAX_PENDING_BARS = 10        # 限價單觸發後，最多等待幾根 K 棒未成交則取消
-MAX_SL_POINTS = 80.0        # 單筆交易最大止損點數上限
+FUTURES_TAX_RATE = 0.00002   # 期貨交易稅稅率 (單邊十萬分之二，買賣各課徵一次)
+TP1_RR = 2.0                 # 第一階段停利風險報酬比
+DEFAULT_RR = 3.0             # 預設風險報酬比 (Risk-Reward Ratio，方案 B / CAND_9)
+MAX_PENDING_BARS = 20        # 限價單觸發後，最多等待幾根 K 棒未成交則取消
+MIN_SL_POINTS = 20.0         # 單筆交易最小止損點數下限
+MAX_SL_POINTS = 110.0        # 單筆交易最大止損點數上限
 MAX_POSITION_LOTS = 3       # 初始 2 口最多加碼 1 口，避免同方向訊號無上限擴倉
+MIN_SIGNAL_LEVEL = 2         # 最低進場訊號星級 (1=Sweep, 2=MSS, 3=CISD)
+DEFAULT_TIME_FILTER = True   # 預設啟用進場時間窗濾網
+DEFAULT_ENTRY_MODE = "limit" # 預設進場方式
+DEFAULT_SL_MODE = "two_stage"# 預設停損模式
+DEFAULT_TP_MODE = "single"   # 預設停利模式
+DEFAULT_ISQ_MODE = False     # 預設是否啟用當沖強制平倉
+DEFAULT_ADD_ON_MODE = False  # 預設是否啟用加碼
 ENTRY_WINDOW_START = "09:00"
 ENTRY_WINDOW_END = "11:00"
 

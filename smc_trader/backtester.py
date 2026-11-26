@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
+import smc_trader.config as _cfg
 from smc_trader.config import (
     COMMISSION_FEE,
     DEFAULT_RR,
@@ -14,9 +15,21 @@ from smc_trader.config import (
     INTRADAY_EXIT_END,
     INTRADAY_EXIT_START,
     MAX_PENDING_BARS,
+    MAX_POSITION_LOTS,
     MAX_SL_POINTS,
     SLIPPAGE_POINTS,
 )
+
+FUTURES_TAX_RATE = getattr(_cfg, "FUTURES_TAX_RATE", 0.00002)
+TP1_RR = getattr(_cfg, "TP1_RR", 2.0)
+MIN_SL_POINTS = getattr(_cfg, "MIN_SL_POINTS", 20.0)
+MIN_SIGNAL_LEVEL = getattr(_cfg, "MIN_SIGNAL_LEVEL", 2)
+DEFAULT_TIME_FILTER = getattr(_cfg, "DEFAULT_TIME_FILTER", True)
+DEFAULT_ENTRY_MODE = getattr(_cfg, "DEFAULT_ENTRY_MODE", "limit")
+DEFAULT_SL_MODE = getattr(_cfg, "DEFAULT_SL_MODE", "two_stage")
+DEFAULT_TP_MODE = getattr(_cfg, "DEFAULT_TP_MODE", "single")
+DEFAULT_ISQ_MODE = getattr(_cfg, "DEFAULT_ISQ_MODE", False)
+DEFAULT_ADD_ON_MODE = getattr(_cfg, "DEFAULT_ADD_ON_MODE", False)
 
 
 class Backtester:
@@ -24,8 +37,9 @@ class Backtester:
 
     One-minute OHLC data cannot reveal the real tick order. The engine uses a
     deterministic approximation: bullish bars travel O->L->H->C, while bearish
-    (and doji) bars travel O->H->L->C. Orders and exits are evaluated only after
-    their price has actually been reached on that path.
+    (and doji) bars travel O->H->L->C (or the reverse via ``intrabar_path``
+    for conservative sensitivity checks). Orders and exits are evaluated only
+    after their price has actually been reached on that path.
     """
 
     def __init__(
@@ -37,15 +51,25 @@ class Backtester:
         default_rr: float = DEFAULT_RR,
         max_pending_bars: int = MAX_PENDING_BARS,
         max_sl_points: float = MAX_SL_POINTS,
-        time_filter: bool = True,
-        entry_mode: str = "limit",
-        sl_mode: str = "single",
-        tp_mode: str = "two_stage",
-        isq_mode: bool = True,
-        add_on_mode: bool = True,
+        time_filter: bool = DEFAULT_TIME_FILTER,
+        entry_mode: str = DEFAULT_ENTRY_MODE,
+        sl_mode: str = DEFAULT_SL_MODE,
+        tp_mode: str = DEFAULT_TP_MODE,
+        isq_mode: bool = DEFAULT_ISQ_MODE,
+        add_on_mode: bool = DEFAULT_ADD_ON_MODE,
         max_sl2_points: Optional[float] = None,
         addon_independent_legs: bool = False,
+        tax_rate: float = FUTURES_TAX_RATE,
+        tp1_rr: float = TP1_RR,
+        min_sl_points: float = MIN_SL_POINTS,
+        max_position_lots: int = MAX_POSITION_LOTS,
+        intrabar_path: str = "ohlc",
+        min_signal_level: int = MIN_SIGNAL_LEVEL,
     ):
+        if intrabar_path not in ("ohlc", "reverse_ohlc"):
+            raise ValueError(f"intrabar_path must be 'ohlc' or 'reverse_ohlc', got {intrabar_path!r}")
+        if min_signal_level < 1:
+            raise ValueError(f"min_signal_level must be >= 1, got {min_signal_level!r}")
         self.initial_capital = initial_capital
         self.point_value = point_value
         self.slippage = slippage
@@ -61,6 +85,12 @@ class Backtester:
         self.isq_mode = isq_mode
         self.add_on_mode = add_on_mode
         self.addon_independent_legs = addon_independent_legs
+        self.tax_rate = tax_rate
+        self.tp1_rr = tp1_rr
+        self.min_sl_points = min_sl_points
+        self.max_position_lots = max_position_lots
+        self.intrabar_path = intrabar_path
+        self.min_signal_level = min_signal_level
 
         start_h, start_m = map(int, INTRADAY_EXIT_START.split(":"))
         end_h, end_m = map(int, INTRADAY_EXIT_END.split(":"))
@@ -77,6 +107,7 @@ class Backtester:
         self.trades: List[Dict[str, Any]] = []
         self.pending_orders: List[Dict[str, Any]] = []
         self.positions: List[Dict[str, Any]] = []
+        self._next_position_id = 1
 
     @staticmethod
     def _as_lots(qty: float) -> int:
@@ -94,14 +125,22 @@ class Backtester:
         direction_multiplier = 1 if pos["direction"] == "LONG" else -1
         gross_points = (price - pos["entry_price"]) * direction_multiplier
         net_points = gross_points - 2.0 * self.slippage
-        trading_cost = 2.0 * self.commission * lots
+        commission_cost = 2.0 * self.commission * lots
+        tax_cost = (
+            round(pos["entry_price"] * self.point_value * lots * self.tax_rate)
+            + round(price * self.point_value * lots * self.tax_rate)
+        ) if self.tax_rate > 0 else 0.0
+        trading_cost = commission_cost + tax_cost
         pnl = net_points * self.point_value * lots - trading_cost
         self.balance += pnl
 
         risk_points = abs(pos["entry_price"] - pos.get("initial_sl", pos["sl1"]))
         self.trades.append(
             {
+                "position_id": pos.get("position_id", 0),
                 "direction": pos["direction"],
+                "entry_type": pos.get("entry_type", "UNKNOWN"),
+                "signal_level": pos.get("signal_level", 1),
                 "entry_time": pos.get("entry_time", ts),
                 "entry_price": pos["entry_price"],
                 "exit_time": ts,
@@ -113,6 +152,8 @@ class Backtester:
                 "point_value": self.point_value,
                 "slippage_points_per_side": self.slippage,
                 "commission_per_side": self.commission,
+                "commission_cost": commission_cost,
+                "tax_cost": tax_cost,
                 "trading_cost": trading_cost,
                 "pnl": pnl,
                 "balance_after": self.balance,
@@ -122,10 +163,13 @@ class Backtester:
         pos["qty"] -= lots
         return lots
 
-    @staticmethod
-    def _make_position(order: Dict[str, Any], fill_price: float, ts: Any) -> Dict[str, Any]:
+    def _make_position(self, order: Dict[str, Any], fill_price: float, ts: Any) -> Dict[str, Any]:
+        pos_id = self._next_position_id
+        self._next_position_id += 1
         return {
+            "position_id": pos_id,
             "direction": order["direction"],
+            "entry_type": order.get("entry_type", "UNKNOWN"),
             "qty": int(order["qty"]),
             "entry_price": fill_price,
             "sl1": order["sl1"],
@@ -136,6 +180,7 @@ class Backtester:
             "stage_sl": 1,
             "stage_tp": 1,
             "signal_level": order["signal_level"],
+            "addon_count": order.get("addon_count", 0),
             "entry_time": order.get("entry_time", ts),
         }
 
@@ -251,7 +296,10 @@ class Backtester:
         self.pending_orders = surviving
 
     def _process_bar_path(self, opn: float, high: float, low: float, close: float, ts: Any) -> None:
-        path = [opn, low, high, close] if close > opn else [opn, high, low, close]
+        if self.intrabar_path == "reverse_ohlc":
+            path = [opn, high, low, close] if close > opn else [opn, low, high, close]
+        else:
+            path = [opn, low, high, close] if close > opn else [opn, high, low, close]
         current = path[0]
         for pos in list(self.positions):
             self._trigger_position_at_price(pos, current, ts)
@@ -310,9 +358,12 @@ class Backtester:
         position["tp2"] = order["tp2"]
         position["stage_sl"] = 1
         position["stage_tp"] = 1
-        position["signal_level"] = 2
+        position["signal_level"] = order["signal_level"]
+        position["entry_type"] = order.get("entry_type", position.get("entry_type", "UNKNOWN"))
+        position["addon_count"] = position.get("addon_count", 0) + 1
 
-    def _create_order(self, direction: str, qty: int, entry_price: float, sl1: float, sl2: float, tp1: float, tp2: float, signal_level: int, ts: Any) -> Dict[str, Any]:
+    def _create_order(self, direction: str, qty: int, entry_price: float, sl1: float, sl2: float, tp1: float, tp2: float, signal_level: int, ts: Any, addon_count: int = 0, entry_type: Optional[str] = None) -> Dict[str, Any]:
+        resolved_entry_type = entry_type if entry_type is not None else {3: "CISD", 2: "MSS", 1: "Sweep"}.get(signal_level, "UNKNOWN")
         return {
             "direction": direction,
             "qty": self._as_lots(qty),
@@ -323,6 +374,8 @@ class Backtester:
             "tp2": tp2,
             "bars_pending": 0,
             "signal_level": signal_level,
+            "entry_type": resolved_entry_type,
+            "addon_count": addon_count,
             "entry_time": ts,
         }
 
@@ -332,19 +385,19 @@ class Backtester:
             sl_base = ob_low if not np.isnan(ob_low) else (conf_sl_1m[index] if not np.isnan(conf_sl_1m[index]) else close - 15.0)
             sl2_base = leg_low_1m[index] if not np.isnan(leg_low_1m[index]) else sl_base
             entry = next_open if self.entry_mode == "market" else (ob_high if not np.isnan(ob_high) else close)
-            dist1 = max(20.0, min(self.max_sl_points, entry - sl_base))
-            dist2 = max(20.0, min(self.max_sl2_points, entry - sl2_base))
+            dist1 = max(self.min_sl_points, min(self.max_sl_points, entry - sl_base))
+            dist2 = max(self.min_sl_points, min(self.max_sl2_points, entry - sl2_base))
             sl1, sl2 = entry - dist1, min(entry - dist2, entry - dist1)
-            tp1, tp2 = entry + dist1 * 2.0, entry + dist1 * self.default_rr
+            tp1, tp2 = entry + dist1 * self.tp1_rr, entry + dist1 * self.default_rr
         else:
             ob_high, ob_low = br_ob_high[index], br_ob_low[index]
             sl_base = ob_high if not np.isnan(ob_high) else (conf_sh_1m[index] if not np.isnan(conf_sh_1m[index]) else close + 15.0)
             sl2_base = leg_high_1m[index] if not np.isnan(leg_high_1m[index]) else sl_base
             entry = next_open if self.entry_mode == "market" else (ob_low if not np.isnan(ob_low) else close)
-            dist1 = max(20.0, min(self.max_sl_points, sl_base - entry))
-            dist2 = max(20.0, min(self.max_sl2_points, sl2_base - entry))
+            dist1 = max(self.min_sl_points, min(self.max_sl_points, sl_base - entry))
+            dist2 = max(self.min_sl_points, min(self.max_sl2_points, sl2_base - entry))
             sl1, sl2 = entry + dist1, max(entry + dist2, entry + dist1)
-            tp1, tp2 = entry - dist1 * 2.0, entry - dist1 * self.default_rr
+            tp1, tp2 = entry - dist1 * self.tp1_rr, entry - dist1 * self.default_rr
         if self.sl_mode == "single":
             sl2 = sl1
         return self._create_order(direction, 2, entry, sl1, sl2, tp1, tp2, signal_level, ts)
@@ -372,6 +425,7 @@ class Backtester:
         # combined quantity rather than treating distinct entry prices as one leg.
         assert existing_order is not None
         order["qty"] = self._as_lots(existing_order["qty"]) + 1
+        order["addon_count"] = existing_order.get("addon_count", 0) + 1
         self.pending_orders = [order]
 
     def run(self, df_1m: pd.DataFrame) -> Tuple[List[Dict[str, Any]], pd.DataFrame]:
@@ -432,10 +486,12 @@ class Backtester:
             direction: Optional[str] = None
             signal_level = 0
             if bullish_entry[i]:
-                direction, signal_level = "LONG", (2 if (mss_bullish[i] or cisd_bullish[i]) else 1)
+                direction = "LONG"
+                signal_level = 3 if cisd_bullish[i] else (2 if mss_bullish[i] else 1)
             elif bearish_entry[i]:
-                direction, signal_level = "SHORT", (2 if (mss_bearish[i] or cisd_bearish[i]) else 1)
-            if direction is None:
+                direction = "SHORT"
+                signal_level = 3 if cisd_bearish[i] else (2 if mss_bearish[i] else 1)
+            if direction is None or signal_level < self.min_signal_level:
                 continue
 
             is_addon = False
@@ -443,7 +499,13 @@ class Backtester:
                 can_enter = True
             elif self.add_on_mode and len(self.positions) + len(self.pending_orders) == 1:
                 existing = self.positions[0] if self.positions else self.pending_orders[0]
-                can_enter = existing["direction"] == direction and existing["signal_level"] == 1 and signal_level == 2
+                can_enter = (
+                    existing["direction"] == direction
+                    and existing["signal_level"] == 1
+                    and signal_level >= 2
+                    and existing.get("addon_count", 0) == 0
+                    and self._as_lots(existing["qty"]) + 1 <= self.max_position_lots
+                )
                 is_addon = can_enter
             else:
                 can_enter = False
@@ -453,6 +515,17 @@ class Backtester:
             order = self._build_signal_order(direction, close_arr[i], open_arr[i + 1], i, b_ob_low, b_ob_high, leg_low, conf_sl, br_ob_high, br_ob_low, leg_high, conf_sh, signal_level, ts)
             if is_addon:
                 order["qty"] = 1
+                if not self.addon_independent_legs and self.positions:
+                    pos0 = self.positions[0]
+                    old_lots = self._as_lots(pos0["qty"])
+                    projected_entry = (pos0["entry_price"] * old_lots + order["limit_p"]) / (old_lots + 1)
+                    projected_sl_dist = (
+                        (projected_entry - order["sl1"])
+                        if direction == "LONG"
+                        else (order["sl1"] - projected_entry)
+                    )
+                    if projected_sl_dist > self.max_sl_points:
+                        continue
             self._apply_signal(order, is_addon)
 
         self.pending_orders.clear()

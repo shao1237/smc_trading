@@ -5,6 +5,160 @@ import pandas as pd
 import shioaji as sj
 from smc_trader.config import DATA_CACHE_DIR
 
+
+def _lookup_contract_in_container(container, key: str):
+    """安全自 Shioaji 合約容器取出指定合約，相容 .get()、[] 與屬性存取。"""
+    if container is None:
+        return None
+    if hasattr(container, "get"):
+        try:
+            c = container.get(key)
+            if c is not None:
+                return c
+        except Exception:
+            pass
+    try:
+        c = container[key]
+        if c is not None:
+            return c
+    except (KeyError, TypeError, IndexError, Exception):
+        pass
+    try:
+        c = getattr(container, key, None)
+        if c is not None and not callable(c):
+            return c
+    except Exception:
+        pass
+    return None
+
+
+def _iter_contracts_in_group(group):
+    """安全迭代合約群組內的合約物件，相容 dict 與 Shioaji ContractGroup。"""
+    if group is None:
+        return []
+    if isinstance(group, dict):
+        return list(group.values())
+    if hasattr(group, "values"):
+        try:
+            return list(group.values())
+        except Exception:
+            pass
+    try:
+        return list(group)
+    except Exception:
+        return []
+
+
+def resolve_shioaji_contract(api, symbol: str = "MXFR1"):
+    """安全取得 Shioaji 期貨合約物件，相容新版字典式 .get() 與舊版屬性存取介面。
+
+    針對 Mini-TAIEX（MXF/MXFR1/MTX/MTXR1）僅搜尋 ["MXF", "MTX"] 群組與
+    ["MXFR1", "MTXR1"]，找不到頂多退回最近交割之 MXF* 合約，絕不可退回 TXF/TXFR1。
+    僅當呼叫方明確傳入 TXF/TXFR1 時才解析大台合約（歷史資料回補/回測用）。
+    """
+    if api is None or not hasattr(api, "Contracts"):
+        return None
+
+    futures = getattr(api.Contracts, "Futures", None)
+    if futures is None:
+        return None
+
+    sym = (symbol or "MXFR1").strip()
+    sym_upper = sym.upper()
+    is_txf_explicit = sym_upper.startswith("TXF")
+
+    if is_txf_explicit:
+        group_keys = ["TXF"]
+        candidate_symbols = ["TXFR1"] if sym_upper == "TXF" else [sym]
+    else:
+        group_keys = ["MXF", "MTX"]
+        candidate_symbols = []
+        if sym_upper not in ("MXF", "MTX"):
+            candidate_symbols.append(sym)
+        for fallback_sym in ("MXFR1", "MTXR1"):
+            if fallback_sym not in candidate_symbols:
+                candidate_symbols.append(fallback_sym)
+
+    # 1. 在限定群組內依序尋找目標合約
+    for gk in group_keys:
+        grp = _lookup_contract_in_container(futures, gk)
+        if grp is None:
+            continue
+        for cand in candidate_symbols:
+            c = _lookup_contract_in_container(grp, cand)
+            if c is not None:
+                code = str(getattr(c, "code", cand)).upper()
+                if is_txf_explicit or not code.startswith("TXF"):
+                    return c
+
+    # 2. 嘗試直接在 Futures 層級查找目標合約
+    for cand in candidate_symbols:
+        c = _lookup_contract_in_container(futures, cand)
+        if c is not None:
+            code = str(getattr(c, "code", cand)).upper()
+            if is_txf_explicit or not code.startswith("TXF"):
+                return c
+
+    # 3. 若為 Mini-TAIEX 且連續月代碼不可用，最多退回最近交割之 MXF* 合約（絕不退回 TXF）
+    if not is_txf_explicit:
+        mxf_candidates = []
+        for gk in ("MXF", "MTX"):
+            grp = _lookup_contract_in_container(futures, gk)
+            for item in _iter_contracts_in_group(grp):
+                code = str(getattr(item, "code", "")).upper()
+                if code.startswith("MXF") and not code.startswith("TXF"):
+                    delivery = str(getattr(item, "delivery_date", "") or "99999999")
+                    mxf_candidates.append((delivery, code, item))
+        if mxf_candidates:
+            mxf_candidates.sort(key=lambda x: (x[0], x[1]))
+            return mxf_candidates[0][2]
+
+    return None
+
+
+def normalize_1m_timestamps(df: pd.DataFrame) -> pd.DataFrame:
+    """冪等將 Shioaji bar-END 1M 時間戳（如 08:46..13:45、15:01..05:00）
+    正規化為 bar-START（08:45..13:44、15:00..04:59）。
+
+    若資料已為 bar-START（含模擬盤、MockDataProvider 或已正規化資料），不會重複減 1 分鐘。
+    """
+    if df is None or df.empty or "ts" not in df.columns:
+        return df.copy() if df is not None else pd.DataFrame()
+
+    out = df.copy()
+    ts = pd.to_datetime(out["ts"])
+    t = ts.dt.time
+
+    all_exact_min = bool((ts.dt.second == 0).all() and (ts.dt.microsecond == 0).all())
+    cnt_0845 = int((t == datetime.time(8, 45)).sum())
+    cnt_0846 = int((t == datetime.time(8, 46)).sum())
+    cnt_1500 = int((t == datetime.time(15, 0)).sum())
+    cnt_1501 = int((t == datetime.time(15, 1)).sum())
+    cnt_1345 = int((t == datetime.time(13, 45)).sum())
+    cnt_0459 = int((t == datetime.time(4, 59)).sum())
+    cnt_0500 = int((t == datetime.time(5, 0)).sum())
+
+    # bar-END 特徵：缺少 bar-START 開盤分鐘 (08:45 / 15:00)，卻存在 08:46 / 15:01 或大量 13:45 / 05:00 收盤分鐘
+    is_bar_end_dataset = all_exact_min and (
+        (cnt_0845 == 0 and (cnt_0846 > 0 or cnt_1345 > 0))
+        or (cnt_1500 == 0 and (cnt_1501 > 0 or (cnt_0500 > 0 and cnt_0500 >= max(1, cnt_0459 * 0.5))))
+    )
+
+    if is_bar_end_dataset:
+        out["ts"] = ts - pd.Timedelta(minutes=1)
+        out = out.drop_duplicates(subset=["ts"]).sort_values("ts").reset_index(drop=True)
+    elif cnt_1345 > 0 or (cnt_0500 > 0 and cnt_0500 >= max(2, cnt_0459 * 0.5)):
+        # 混合秒數資料僅將明顯的 bar-END 收盤殘留點 (13:45:00 / 05:00:00) 退回 1 分鐘
+        mask = (ts.dt.second == 0) & (ts.dt.microsecond == 0) & (
+            (t == datetime.time(13, 45)) | (t == datetime.time(5, 0))
+        )
+        out["ts"] = ts.where(~mask, ts - pd.Timedelta(minutes=1))
+        out = out.drop_duplicates(subset=["ts"]).sort_values("ts").reset_index(drop=True)
+    else:
+        out["ts"] = ts
+
+    return out
+
 class DataProvider:
     """資料供應器基類"""
     def __init__(self):
@@ -42,69 +196,9 @@ class ShioajiDataProvider(DataProvider):
             self.api = None
             raise ConnectionError(f"Shioaji 登入過程中發生異常: {str(e)}")
 
-    def _resolve_contract(self, api, symbol: str = "TXFR1"):
-        """安全取得 Shioaji 期貨合約物件，相容新版字典式 .get() 與舊版屬性存取介面。"""
-        if api is None or not hasattr(api, "Contracts"):
-            return None
-
-        futures = getattr(api.Contracts, "Futures", None)
-        if futures is None:
-            return None
-
-        # 1. 優先嘗試新版字典式介面：api.Contracts.Futures.get("TXF").get(symbol)
-        if hasattr(futures, "get"):
-            group_keys = []
-            if len(symbol) >= 3:
-                group_keys.append(symbol[:3])
-            if "TXF" not in group_keys:
-                group_keys.append("TXF")
-
-            for gk in group_keys:
-                try:
-                    grp = futures.get(gk)
-                    if grp is not None:
-                        if hasattr(grp, "get"):
-                            c = grp.get(symbol)
-                            if c is not None:
-                                return c
-                        try:
-                            c = grp[symbol]
-                            if c is not None:
-                                return c
-                        except (KeyError, TypeError, IndexError):
-                            pass
-                except Exception:
-                    pass
-
-            # 2. 嘗試新版直取代碼：Futures.get(symbol)
-            try:
-                c = futures.get(symbol)
-                if c is not None:
-                    return c
-            except Exception:
-                pass
-
-        # 3. 嘗試舊版屬性式存取：api.Contracts.Futures.TXF
-        try:
-            txf_attr = getattr(futures, "TXF", None)
-            if txf_attr is not None:
-                try:
-                    return txf_attr[symbol]
-                except (KeyError, TypeError, IndexError):
-                    pass
-                c = getattr(txf_attr, symbol, None)
-                if c is not None:
-                    return c
-        except Exception:
-            pass
-
-        # 4. 嘗試直接索引 Futures[symbol]
-        try:
-            return futures[symbol]
-        except (KeyError, TypeError, IndexError, Exception):
-            pass
-
-        return None
+    def _resolve_contract(self, api, symbol: str = "MXFR1"):
+        """委派給模組級 resolve_shioaji_contract。"""
+        return resolve_shioaji_contract(api, symbol=symbol)
 
     def get_1m_data(self, start_date: str, end_date: str, symbol: str = "TXFR1") -> pd.DataFrame:
         """
@@ -116,7 +210,7 @@ class ShioajiDataProvider(DataProvider):
             print(f"從快取載入歷史數據: {cache_file}")
             df = pd.read_csv(cache_file)
             df['ts'] = pd.to_datetime(df['ts'])
-            return df
+            return normalize_1m_timestamps(df)
 
         self._login()
         
@@ -159,9 +253,9 @@ class ShioajiDataProvider(DataProvider):
                     print(f"  警告：子區間 {sub_start} 至 {sub_end} 未回傳數據，可能為假日或無開市。")
                     continue
                 
-                # 轉換為 DataFrame
+                # 轉換為 DataFrame（Shioaji api.kbars 為 bar-END 時間戳，減 1 分鐘轉為 bar-START）
                 df_sub = pd.DataFrame({**kbars})
-                df_sub['ts'] = pd.to_datetime(df_sub['ts'])
+                df_sub['ts'] = pd.to_datetime(df_sub['ts']) - pd.Timedelta(minutes=1)
                 df_sub = df_sub.rename(columns={
                     'Open': 'open',
                     'High': 'high',
@@ -298,8 +392,14 @@ class MockDataProvider(DataProvider):
 def resample_to_5m(df_1m: pd.DataFrame) -> pd.DataFrame:
     """
     將 1 分鐘 K 線資料合成 5 分鐘 K 線資料。
+    先將輸入時間戳冪等正規化為 bar-START，並排除收盤後零星試撮/溢位分鐘（13:45 / 05:00），
+    徹底消除 13:45 / 05:00 偽 5M K 棒。
     """
-    df_5m = df_1m.resample('5min', on='ts').agg({
+    df_norm = normalize_1m_timestamps(df_1m)
+    if not df_norm.empty and "ts" in df_norm.columns:
+        t_norm = pd.to_datetime(df_norm["ts"]).dt.time
+        df_norm = df_norm[~((t_norm == datetime.time(13, 45)) | (t_norm == datetime.time(5, 0)))]
+    df_5m = df_norm.resample('5min', on='ts').agg({
         'open': 'first',
         'high': 'max',
         'low': 'min',

@@ -1,23 +1,60 @@
+import datetime
+import glob
+import json
+import math
 import os
 import sys
+import tempfile
+import threading
 import time
-import math
-import datetime
+from typing import Any, Dict, List, Optional, Tuple
+
 import numpy as np
 import pandas as pd
 import shioaji as sj
 import shioaji.constant as sc
-from typing import List, Dict, Any, Optional
+
+import smc_trader.config as _cfg
 from smc_trader.config import (
-    SHIOAJI_API_KEY, SHIOAJI_SECRET_KEY, SHIOAJI_SIMULATION,
-    SWING_WINDOW_5M, SWING_WINDOW_1M, VOLUME_MA_PERIOD, VOLUME_MULT,
-    DEFAULT_RR, MAX_SL_POINTS, TELEGRAM_SIGNAL_CHAT_ID, TELEGRAM_SETTLEMENT_CHAT_ID,
-    SLIPPAGE_POINTS, COMMISSION_FEE, ATR_MULT, MAX_POSITION_LOTS,
-    ENTRY_WINDOW_START, ENTRY_WINDOW_END, INTRADAY_EXIT_START, INTRADAY_EXIT_END
+    ATR_MULT,
+    COMMISSION_FEE,
+    DEFAULT_ADD_ON_MODE,
+    DEFAULT_ENTRY_MODE,
+    DEFAULT_ISQ_MODE,
+    DEFAULT_RR,
+    DEFAULT_SL_MODE,
+    DEFAULT_TIME_FILTER,
+    DEFAULT_TP_MODE,
+    ENTRY_WINDOW_END,
+    ENTRY_WINDOW_START,
+    INTRADAY_EXIT_END,
+    INTRADAY_EXIT_START,
+    MAX_PENDING_BARS,
+    MAX_POSITION_LOTS,
+    MAX_SL_POINTS,
+    MIN_SIGNAL_LEVEL,
+    MIN_SL_POINTS,
+    SHIOAJI_API_KEY,
+    SHIOAJI_SECRET_KEY,
+    SHIOAJI_SIMULATION,
+    SLIPPAGE_POINTS,
+    SWING_WINDOW_1M,
+    SWING_WINDOW_5M,
+    TELEGRAM_SETTLEMENT_CHAT_ID,
+    TELEGRAM_SIGNAL_CHAT_ID,
+    TP1_RR,
+    VOLUME_MA_PERIOD,
+    VOLUME_MULT,
 )
-from smc_trader.smc_detector import SMCDetector
-from smc_trader.telegram_sender import send_telegram_notification
 from smc_trader.logger import get_logger
+from smc_trader.smc_detector import SMCDetector
+from smc_trader.telegram_sender import flush_telegram_queue, send_telegram_notification
+
+try:
+    from smc_trader.data_provider import normalize_1m_timestamps, resolve_shioaji_contract
+except ImportError:
+    normalize_1m_timestamps = None
+    resolve_shioaji_contract = None
 
 # ANSI 顏色設定
 C_GREEN = "\033[92m"
@@ -28,30 +65,131 @@ C_CYAN = "\033[96m"
 C_BOLD = "\033[1m"
 C_RESET = "\033[0m"
 
-# [FIX] 模擬持倉損益計算常數。
-# config.py 的 FUTURES_POINT_VALUE(200.0)是給「大台」用的，
-# 但本檔案下單/log 訊息用的是「小台 (MTX)」(見 _place_simulated_2stage_order 的 log 文字)，
-# 小台每口每點 50 NTD，故獨立定義，不直接沿用 FUTURES_POINT_VALUE。
-MINI_POINT_VALUE = 50.0
+# 滾動快取最大保留 K 線數（需足夠涵蓋 5M 結構暖機與歷史對齊）
+MAX_HISTORY_BARS = 3000
 
-# config.py 的 SLIPPAGE_POINTS / COMMISSION_FEE 註解皆為「單邊」，來回各要乘以 2。
-# 原本 monitor.py 的舊公式用的是「-2.0 點」與「-100 元」，
-# 那其實只等於單邊滑價(2點)、和單口單邊成本的 2 倍(=來回100元/口)，
-# 且完全沒有依口數縮放 —— 也就是說，就算原本標榜的是「2 口」，
-# PnL 數字實際上一直只是照 1 口去算的。這裡統一改成正確依口數縮放。
-ROUNDTRIP_SLIPPAGE_PTS = SLIPPAGE_POINTS * 2       # 來回滑價點數
-ROUNDTRIP_COMMISSION_PER_LOT = COMMISSION_FEE * 2  # 每口來回手續費 (NTD)
+# 單邊滑價與手續費之來回常數（動態點值與稅率於計算時自 config 讀取）
+ROUNDTRIP_SLIPPAGE_PTS = SLIPPAGE_POINTS * 2
 
 logger = get_logger()
+
+
+def _fallback_normalize_1m_timestamps(df: pd.DataFrame) -> pd.DataFrame:
+    """備援時間戳正規化：若尚無 data_provider.normalize_1m_timestamps，將整盤收盤 bar-END 轉 bar-START。"""
+    if df is None or df.empty or "ts" not in df.columns:
+        return df
+    out = df.copy()
+    ts = pd.to_datetime(out["ts"])
+    has_bar_end = ((ts.dt.hour == 13) & (ts.dt.minute == 45)).any() or (
+        (ts.dt.hour == 5) & (ts.dt.minute == 0)
+    ).any()
+    if has_bar_end:
+        ts = ts - pd.Timedelta(minutes=1)
+    out["ts"] = ts.dt.floor("min")
+    return out.drop_duplicates(subset=["ts"]).sort_values("ts").reset_index(drop=True)
+
+
+def _fallback_resolve_mini_contract(api: Any, symbol: str = "MXFR1") -> Any:
+    """備援小/微台合約解析：嚴禁退回大台 TXF/TXFR1。"""
+    if api is None or not hasattr(api, "Contracts"):
+        return None
+    futures = getattr(api.Contracts, "Futures", None)
+    if futures is None:
+        return None
+
+    requested = (symbol or "MXFR1").upper()
+    if requested.startswith("TXF"):
+        raise ValueError(f"拒絕解析大台合約 {symbol}，僅允許微台/小台 (MXF/MTX)")
+
+    group_candidates = ["MXF", "MTX"]
+    code_candidates = [requested] if requested.startswith(("MXF", "MTX")) else []
+    for code in ("MXFR1", "MTXR1"):
+        if code not in code_candidates:
+            code_candidates.append(code)
+
+    if hasattr(futures, "get"):
+        for gk in group_candidates:
+            try:
+                grp = futures.get(gk)
+                if grp is None:
+                    continue
+                for code in code_candidates:
+                    c = grp.get(code) if hasattr(grp, "get") else None
+                    if c is not None:
+                        return c
+                    try:
+                        c = grp[code]
+                        if c is not None:
+                            return c
+                    except (KeyError, TypeError, IndexError):
+                        pass
+                # 退回最近交割 MXF* 合約
+                if gk == "MXF" and hasattr(grp, "values"):
+                    mxf_contracts = [
+                        c for c in grp.values()
+                        if getattr(c, "code", "").startswith("MXF")
+                    ]
+                    if mxf_contracts:
+                        mxf_contracts.sort(key=lambda c: getattr(c, "delivery_date", getattr(c, "code", "")))
+                        return mxf_contracts[0]
+            except Exception:
+                pass
+        for code in code_candidates:
+            try:
+                c = futures.get(code)
+                if c is not None and not str(getattr(c, "code", "")).startswith("TXF"):
+                    return c
+            except Exception:
+                pass
+
+    for gk in group_candidates:
+        try:
+            grp = getattr(futures, gk, None)
+            if grp is None:
+                continue
+            for code in code_candidates:
+                try:
+                    c = grp[code]
+                    if c is not None:
+                        return c
+                except (KeyError, TypeError, IndexError):
+                    pass
+                c = getattr(grp, code, None)
+                if c is not None:
+                    return c
+        except Exception:
+            pass
+
+    return None
+
 
 class LiveMonitor:
     """
     SMC+SNR 台指期即時監控器。
     動態接收 (或模擬) 報價，合建成 1M 與 5M K 線，並即時識別 SMC 指標與信號。
     """
-    def __init__(self, mode: str = "mock", api_key: str = "", secret_key: str = "",
-                 time_filter: bool = True, entry_mode: str = 'limit', sl_mode: str = 'single',
-                 tp_mode: str = 'two_stage', isq_mode: bool = True, add_on_mode: bool = True):
+
+    def __init__(
+        self,
+        mode: str = "mock",
+        api_key: str = "",
+        secret_key: str = "",
+        time_filter: bool = DEFAULT_TIME_FILTER,
+        entry_mode: str = DEFAULT_ENTRY_MODE,
+        sl_mode: str = DEFAULT_SL_MODE,
+        tp_mode: str = DEFAULT_TP_MODE,
+        isq_mode: bool = DEFAULT_ISQ_MODE,
+        add_on_mode: bool = DEFAULT_ADD_ON_MODE,
+        tp1_rr: Optional[float] = None,
+        default_rr: Optional[float] = None,
+        max_pending_bars: Optional[int] = None,
+        min_sl_points: Optional[float] = None,
+        max_sl_points: Optional[float] = None,
+        max_position_lots: Optional[int] = None,
+        min_signal_level: Optional[int] = None,
+        balance_file: Optional[str] = None,
+        rolling_cache_file: Optional[str] = None,
+    ):
         self.time_filter = time_filter
         start_h, start_m = map(int, ENTRY_WINDOW_START.split(":"))
         end_h, end_m = map(int, ENTRY_WINDOW_END.split(":"))
@@ -61,219 +199,303 @@ class LiveMonitor:
         exit_end_h, exit_end_m = map(int, INTRADAY_EXIT_END.split(":"))
         self.isq_start_sec = (exit_start_h * 60 + exit_start_m) * 60
         self.isq_end_sec = (exit_end_h * 60 + exit_end_m) * 60
+
         self.entry_mode = entry_mode
         self.sl_mode = sl_mode
         self.tp_mode = tp_mode
         self.isq_mode = isq_mode
         self.add_on_mode = add_on_mode
-        
+        self.tp1_rr = float(tp1_rr if tp1_rr is not None else TP1_RR)
+        self.default_rr = float(default_rr if default_rr is not None else DEFAULT_RR)
+        self.max_pending_bars = int(
+            max_pending_bars if max_pending_bars is not None else MAX_PENDING_BARS
+        )
+        self.min_sl_points = float(
+            min_sl_points if min_sl_points is not None else MIN_SL_POINTS
+        )
+        self.max_sl_points = float(
+            max_sl_points if max_sl_points is not None else MAX_SL_POINTS
+        )
+        self.max_position_lots = int(
+            max_position_lots if max_position_lots is not None else MAX_POSITION_LOTS
+        )
+        self.min_signal_level = int(
+            min_signal_level if min_signal_level is not None else MIN_SIGNAL_LEVEL
+        )
+        if self.min_signal_level < 1:
+            raise ValueError(f"min_signal_level must be >= 1, got {self.min_signal_level}")
+
         self.mode = mode
         self.api_key = api_key
         self.secret_key = secret_key
+        self.contract_code = getattr(_cfg, "CONTRACT_CODE", "MXFR1")
+        if str(self.contract_code).upper().startswith("TXF"):
+            self.contract_code = "MXFR1"
+
         self.detector = SMCDetector(
             swing_window_5m=SWING_WINDOW_5M,
             swing_window_1m=SWING_WINDOW_1M,
             volume_ma_period=VOLUME_MA_PERIOD,
             volume_mult=VOLUME_MULT,
             atr_mult=ATR_MULT,
-            pullback_buffer_pts=20.0
+            pullback_buffer_pts=20.0,
         )
-        
-        # 歷史 1M K 線數據庫
-        self.history_1m: List[Dict[str, Any]] = []
 
-        # 當前進行中的 1M K 線
-        # [FIX] 此屬性曾在 commit 86fb853 被誤刪，導致 on_tick 首次觸發時
-        # 直接丟出 AttributeError（且該例外會被 Shioaji 背景執行緒吃掉，
-        # 表面上完全看不出來，只會呈現「訂閱成功後就不再有任何 tick 更新」）。
+        # 全域可重入鎖：保護 active_position、pending_entry_order、history_1m、current_bar_1m 與連線狀態
+        self._lock = threading.RLock()
+
+        # 歷史 1M K 線數據庫與進行中 K 線
+        self.history_1m: List[Dict[str, Any]] = []
         self.current_bar_1m: Optional[Dict[str, Any]] = None
 
-        # 當前模擬/實盤持倉追蹤 (二階段停利與保本管理)
+        # 持倉與掛單狀態追蹤
         self.active_position: Optional[Dict[str, Any]] = None
+        self.pending_entry_order: Optional[Dict[str, Any]] = None
         self.mock_pending_order: Optional[Dict[str, Any]] = None
 
-        # 最近一次收到 tick 的時間，供健康檢查（多久沒收到報價）使用
+        # 最近一次收到 tick 的時間
         self.last_tick_time: Optional[datetime.datetime] = None
 
-        # Shioaji API / 合約物件；於 _run_shioaji() 中實際賦值，
-        # 供 _place_simulated_2stage_order() 送出模擬單使用
+        # Shioaji API / 合約物件
         self.api: Optional[Any] = None
         self.contract: Optional[Any] = None
 
-        # 預先載入一部分歷史數據以讓 Swing Points 能夠在初始時就能被計算
+        # 帳戶模式隔離餘額檔（絕不覆蓋歷史 data/balance.json）
+        if balance_file is not None:
+            self.balance_file = balance_file
+        else:
+            mode_tag = "shioaji" if self.mode == "shioaji" else "mock"
+            self.balance_file = os.path.abspath(
+                os.path.join(os.path.dirname(__file__), "..", "data", f"balance_{mode_tag}.json")
+            )
+        self.rolling_cache_file = rolling_cache_file
+
         self._init_balance_file()
-        # [FIX] shioaji 模式延後到 _run_shioaji() 裡、self.api 登入完成後才呼叫
-        # _init_history()，這樣才能在載入舊快取後，用已登入的 API 補拉缺口到現在，
-        # 而不是每次啟動都直接沿用一份可能已經放了好幾天的舊快取（trend_5m 判斷
-        # 因此可能繼承到早就過期、跟當下市況無關的結構狀態）。mock 模式不需要
-        # 真實補拉，維持原本立即載入的行為。
         if self.mode != "shioaji":
             self._init_history()
 
-    def _init_history(self):
-        """生成或加載初始歷史數據，避免一開始無 Swing 點"""
-        logger.info("正在載入初始歷史數據，建立結構基礎...")
-        
-        # 1. 嘗試從快取數據加載真實數據 (僅在 shioaji 模式或快取存在時)
-        from smc_trader.config import DATA_CACHE_DIR
-        import glob
-        
-        # [FIX] 優先使用固定檔名的「滾動快取」(shioaji_TXFR1_latest.csv)。
-        # 原本用 os.path.getmtime 在一堆 shioaji_TXFR1_{start}_{end}.csv 裡挑
-        # 「最後修改時間最新」的檔案，這個判斷方式不可靠——只要哪天手動重新
-        # 產生了一份舊日期區間的檔案，mtime 會變最新，反而蓋過真正日期較新、
-        # 但很久沒被動過的檔案。滾動檔名固定、持續被 _backfill_history_gap()
-        # / _save_rolling_cache() 更新，不會有這個問題。
-        rolling_cache = os.path.join(DATA_CACHE_DIR, "shioaji_TXFR1_latest.csv")
-        if os.path.exists(rolling_cache):
-            latest_cache = rolling_cache
+    @staticmethod
+    def _normalize_action(action: Any) -> Optional[str]:
+        """將 Shioaji Action enum 或字串正規化為 'Buy' / 'Sell'。"""
+        if action is None:
+            return None
+        val = getattr(action, "value", None)
+        s = str(val if val is not None else action).strip()
+        if "." in s:
+            s = s.split(".")[-1]
+        low = s.lower()
+        if low in ("buy", "b"):
+            return "Buy"
+        if low in ("sell", "s"):
+            return "Sell"
+        return None
+
+    @staticmethod
+    def _extract_order_id(msg: Dict[str, Any]) -> Optional[str]:
+        """從 Shioaji callback payload 擷取委託序號或單號。"""
+        if not isinstance(msg, dict):
+            return None
+        order_part = msg.get("order") if isinstance(msg.get("order"), dict) else {}
+        status_part = msg.get("status") if isinstance(msg.get("status"), dict) else {}
+        for cand in (
+            order_part.get("id"),
+            order_part.get("ordno"),
+            status_part.get("id"),
+            msg.get("id"),
+            msg.get("ordno"),
+        ):
+            if cand is not None and str(cand).strip() != "":
+                return str(cand)
+        return None
+
+    @staticmethod
+    def _extract_trade_id(trade: Any) -> Optional[str]:
+        """從 Shioaji Trade 物件擷取可與 callback 比對的識別碼。"""
+        if trade is None:
+            return None
+        order = getattr(trade, "order", None)
+        status = getattr(trade, "status", None)
+        for cand in (
+            getattr(order, "id", None),
+            getattr(order, "ordno", None),
+            getattr(status, "id", None),
+        ):
+            if cand is not None and str(cand).strip() != "":
+                return str(cand)
+        return None
+
+    @staticmethod
+    def _is_order_rejected_or_cancelled(msg: Dict[str, Any]) -> Tuple[bool, str]:
+        """判斷 FuturesOrder 回報是否代表拒單、失敗或已取消。"""
+        if not isinstance(msg, dict):
+            return False, ""
+        st = msg.get("status")
+        st_name = ""
+        if isinstance(st, dict):
+            st_name = str(st.get("status") or st.get("state") or "")
+        elif st is not None:
+            st_name = str(getattr(st, "name", st))
+
+        op = msg.get("operation") if isinstance(msg.get("operation"), dict) else {}
+        op_code = str(op.get("op_code", "")).strip()
+        op_type = str(op.get("op_type", "")).strip()
+        op_msg = str(op.get("op_msg", "")).strip()
+
+        norm = st_name.strip().lower()
+        if "." in norm:
+            norm = norm.split(".")[-1]
+        if norm in ("cancelled", "canceled", "failed", "inactive", "rejected", "error"):
+            return True, op_msg or st_name
+        if op_code and op_code != "00":
+            return True, op_msg or f"op_code={op_code}"
+        if op_type.lower() in ("failed", "reject", "rejected"):
+            return True, op_msg or op_type
+        return False, ""
+
+    def _normalize_df_1m(self, df: pd.DataFrame) -> pd.DataFrame:
+        """統一透過 data_provider.normalize_1m_timestamps 正規化 1M 時間戳（必要時走備援）。"""
+        if normalize_1m_timestamps is not None:
+            return normalize_1m_timestamps(df)
+        return _fallback_normalize_1m_timestamps(df)
+
+    def _resolve_contract(self, api: Any, symbol: Optional[str] = None) -> Any:
+        """安全取得微台/小台期貨合約物件，絕不退回大台 TXF/TXFR1。"""
+        target = symbol or self.contract_code or getattr(_cfg, "CONTRACT_CODE", "MXFR1")
+        if str(target).upper().startswith("TXF"):
+            raise ValueError(f"禁止解析大台合約 {target}，僅允許微台/小台合約")
+
+        if resolve_shioaji_contract is not None:
+            contract = resolve_shioaji_contract(api, target)
         else:
-            cache_files = glob.glob(os.path.join(DATA_CACHE_DIR, "shioaji_TXFR1_*.csv"))
-            latest_cache = max(cache_files, key=os.path.getmtime) if cache_files else None
+            contract = _fallback_resolve_mini_contract(api, target)
+
+        if contract is not None:
+            code = str(getattr(contract, "code", "")).upper()
+            if code.startswith("TXF"):
+                raise ValueError(f"合約解析違規回傳大台 {code}，已拒絕下單")
+        return contract
+
+    def _get_rolling_cache_path(self) -> str:
+        if self.rolling_cache_file is not None:
+            return self.rolling_cache_file
+        from smc_trader.config import DATA_CACHE_DIR
+        return os.path.join(DATA_CACHE_DIR, f"shioaji_{self.contract_code}_latest.csv")
+
+    def _init_history(self):
+        """加載初始歷史數據（shioaji 優先使用專用滾動快取，絕不修改 TXFR1 歷史檔）。"""
+        logger.info("正在載入初始歷史數據，建立結構基礎...")
+        from smc_trader.config import DATA_CACHE_DIR
+
+        rolling_cache = self._get_rolling_cache_path()
+        legacy_latest = os.path.join(DATA_CACHE_DIR, "shioaji_TXFR1_latest.csv")
+
+        latest_cache = None
+        if self.mode == "shioaji":
+            if os.path.exists(rolling_cache):
+                latest_cache = rolling_cache
+            elif os.path.exists(legacy_latest):
+                latest_cache = legacy_latest
+            else:
+                cache_files = glob.glob(os.path.join(DATA_CACHE_DIR, f"shioaji_{self.contract_code}_*.csv"))
+                if not cache_files:
+                    cache_files = glob.glob(os.path.join(DATA_CACHE_DIR, "shioaji_TXFR1_*.csv"))
+                latest_cache = max(cache_files, key=os.path.getmtime) if cache_files else None
+        else:
+            if os.path.exists(rolling_cache):
+                latest_cache = rolling_cache
+            elif os.path.exists(legacy_latest):
+                latest_cache = legacy_latest
 
         if latest_cache:
             try:
                 df_cache = pd.read_csv(latest_cache)
-                df_cache['ts'] = pd.to_datetime(df_cache['ts'])
-                # 只取得最後 1000 根 1M K 線作為初始歷史數據
-                df_init = df_cache.tail(1000).copy()
-                for _, r in df_init.iterrows():
-                    self.history_1m.append({
-                        'ts': r['ts'],
-                        'open': float(r['open']),
-                        'high': float(r['high']),
-                        'low': float(r['low']),
-                        'close': float(r['close']),
-                        'volume': int(r['volume'])
-                    })
-                logger.info(f"成功自本地快取檔案 {os.path.basename(latest_cache)} 載入 {len(self.history_1m)} 根真實 1M K 線歷史數據！")
+                df_cache = self._normalize_df_1m(df_cache)
+                df_init = df_cache.tail(MAX_HISTORY_BARS).copy()
+                with self._lock:
+                    self.history_1m = [
+                        {
+                            "ts": pd.to_datetime(r["ts"]).to_pydatetime().replace(tzinfo=None),
+                            "open": float(r["open"]),
+                            "high": float(r["high"]),
+                            "low": float(r["low"]),
+                            "close": float(r["close"]),
+                            "volume": int(r["volume"]),
+                        }
+                        for _, r in df_init.iterrows()
+                    ]
+                logger.info(
+                    f"成功自本地快取檔案 {os.path.basename(latest_cache)} 載入 {len(self.history_1m)} 根真實 1M K 線歷史數據！"
+                )
 
-                # [FIX] 補拉「快取最後一筆」到「現在」這段缺口。原本這裡完全不會
-                # 檢查快取新不新，導致 trend_5m 這類結構判斷可能一路繼承一份
-                # 放了好幾天的舊快取所建立的狀態，跟當下市況完全脫節。
                 if self.api is not None:
                     self._backfill_history_gap()
                 else:
-                    last_ts = self.history_1m[-1]['ts'] if self.history_1m else None
+                    last_ts = self.history_1m[-1]["ts"] if self.history_1m else None
                     if last_ts is not None:
                         gap = datetime.datetime.now() - last_ts
                         if gap > datetime.timedelta(hours=1):
                             logger.warning(
                                 f"⚠️ 快取最後一筆資料時間為 {last_ts}（距今 {gap}），"
-                                f"但目前沒有已登入的 Shioaji API 可以補拉缺口"
-                                f"（mock 模式或尚未登入）。結構判斷可能繼承過期狀態，請留意。"
+                                f"但目前沒有已登入的 Shioaji API 可以補拉缺口。"
                             )
                 return
             except Exception as e:
                 logger.warning(f"嘗試自本地快取加載數據時失敗: {str(e)}，將改採隨機數據生成...")
-        
-        # 2. 隨機生成數據 (Fallback 或者是 mock 模式)
+
+        # Fallback 或 mock 模式
         np.random.seed(42)
         base_price = 20000.0
-        now = datetime.datetime.now()
-        
-        # 預先生成 400 根 1M K 線 (約 80 根 5M K 線，足夠建立穩固的 Swing 結構)
+        now = datetime.datetime.now().replace(second=0, microsecond=0)
+        bars: List[Dict[str, Any]] = []
         for i in range(400):
             ts = now - datetime.timedelta(minutes=400 - i)
-            # 隨機生成 K 線
             o = base_price + np.random.normal(0, 5.0)
             c = o + np.random.normal(0, 5.0)
             h = max(o, c) + max(0, np.random.exponential(2.0))
             l = min(o, c) - max(0, np.random.exponential(2.0))
             vol = np.random.randint(200, 1000)
-            
-            # 偶爾注入一些波動，人為製造 Swing 突破點
-            if i % 80 == 40: 
+            if i % 80 == 40:
                 l -= 30.0
-            if i % 80 == 70: 
+            if i % 80 == 70:
                 h += 30.0
-                
-            self.history_1m.append({
-                'ts': ts,
-                'open': round(o, 1),
-                'high': round(h, 1),
-                'low': round(l, 1),
-                'close': round(c, 1),
-                'volume': vol
+            bars.append({
+                "ts": ts,
+                "open": round(o, 1),
+                "high": round(h, 1),
+                "low": round(l, 1),
+                "close": round(c, 1),
+                "volume": int(vol),
             })
             base_price = c
+        with self._lock:
+            self.history_1m = bars
         logger.info(f"初始模擬歷史數據載入完畢，共 {len(self.history_1m)} 根 K 線。")
 
-    def _resolve_contract(self, api, symbol: str = "TXFR1"):
-        """安全取得 Shioaji 期貨合約物件，相容新版字典式 .get() 與舊版屬性存取介面。"""
-        if api is None or not hasattr(api, "Contracts"):
-            return None
-
-        futures = getattr(api.Contracts, "Futures", None)
-        if futures is None:
-            return None
-
-        # 1. 優先嘗試新版字典式介面：api.Contracts.Futures.get("TXF").get(symbol)
-        if hasattr(futures, "get"):
-            group_keys = []
-            if len(symbol) >= 3:
-                group_keys.append(symbol[:3])
-            if "TXF" not in group_keys:
-                group_keys.append("TXF")
-
-            for gk in group_keys:
-                try:
-                    grp = futures.get(gk)
-                    if grp is not None:
-                        if hasattr(grp, "get"):
-                            c = grp.get(symbol)
-                            if c is not None:
-                                return c
-                        try:
-                            c = grp[symbol]
-                            if c is not None:
-                                return c
-                        except (KeyError, TypeError, IndexError):
-                            pass
-                except Exception:
-                    pass
-
-            # 2. 嘗試新版直取代碼：Futures.get(symbol)
-            try:
-                c = futures.get(symbol)
-                if c is not None:
-                    return c
-            except Exception:
-                pass
-
-        # 3. 嘗試舊版屬性式存取：api.Contracts.Futures.TXF
-        try:
-            txf_attr = getattr(futures, "TXF", None)
-            if txf_attr is not None:
-                try:
-                    return txf_attr[symbol]
-                except (KeyError, TypeError, IndexError):
-                    pass
-                c = getattr(txf_attr, symbol, None)
-                if c is not None:
-                    return c
-        except Exception:
-            pass
-
-        # 4. 嘗試直接索引 Futures[symbol]
-        try:
-            return futures[symbol]
-        except (KeyError, TypeError, IndexError, Exception):
-            pass
-
-        return None
+    def _merge_bars_into_history(self, new_bars: List[Dict[str, Any]]) -> int:
+        """將新 K 棒合併進 history_1m，去重、依時間排序並保留最多 MAX_HISTORY_BARS 根。"""
+        with self._lock:
+            by_ts: Dict[datetime.datetime, Dict[str, Any]] = {}
+            for bar in self.history_1m:
+                ts = pd.to_datetime(bar["ts"]).to_pydatetime().replace(tzinfo=None)
+                by_ts[ts] = {**bar, "ts": ts}
+            added = 0
+            for bar in new_bars:
+                ts = pd.to_datetime(bar["ts"]).to_pydatetime().replace(tzinfo=None)
+                if ts not in by_ts:
+                    added += 1
+                by_ts[ts] = {**bar, "ts": ts}
+            sorted_ts = sorted(by_ts.keys())
+            if len(sorted_ts) > MAX_HISTORY_BARS:
+                sorted_ts = sorted_ts[-MAX_HISTORY_BARS:]
+            self.history_1m = [by_ts[ts] for ts in sorted_ts]
+            return added
 
     def _backfill_history_gap(self, max_backfill_days: int = 5):
-        """用已登入的 self.api，把 history_1m 最後一筆到現在這段缺口補上，
-        並把合併後的結果寫回滾動快取檔，避免下次開機缺口又從頭累積。
-
-        Args:
-            max_backfill_days: 缺口安全上限（交易日曆天數）。超過就只回補最近
-                這麼多天，避免開機時卡在一次拉很多天的歷史資料，或觸發 API 限流。
-        """
-        if not self.history_1m:
-            return
-        last_ts = self.history_1m[-1]['ts']
+        """用已登入的 self.api 補拉缺口，將 kbars 時間減 1 分鐘轉 bar-START 並去重排序。"""
+        with self._lock:
+            if not self.history_1m:
+                return
+            last_ts = self.history_1m[-1]["ts"]
         now = datetime.datetime.now()
         gap = now - last_ts
         if gap <= datetime.timedelta(minutes=2):
@@ -284,15 +506,14 @@ class LiveMonitor:
         max_start = now - datetime.timedelta(days=max_backfill_days)
         if fetch_start < max_start:
             logger.warning(
-                f"⚠️ 快取缺口長達 {gap}，超過安全上限 {max_backfill_days} 天，"
-                f"只回補最近 {max_backfill_days} 天，避免開機卡太久或觸發 API 限流。"
+                f"⚠️ 快取缺口長達 {gap}，超過安全上限 {max_backfill_days} 天，只回補最近 {max_backfill_days} 天。"
             )
             fetch_start = max_start
 
         try:
-            contract = self._resolve_contract(self.api, "TXFR1")
+            contract = self._resolve_contract(self.api, self.contract_code)
             if contract is None:
-                logger.warning("補拉缺口時找不到 TXFR1 合約，略過，沿用現有快取。")
+                logger.warning(f"補拉缺口時找不到 {self.contract_code} 合約，略過，沿用現有快取。")
                 return
 
             start_str = fetch_start.strftime("%Y-%m-%d")
@@ -305,194 +526,311 @@ class LiveMonitor:
                 return
 
             df_new = pd.DataFrame({**kbars})
-            df_new['ts'] = pd.to_datetime(df_new['ts'])
+            # Shioaji api.kbars 為 bar-END 時間戳，減 1 分鐘轉為 bar-START
+            df_new["ts"] = (pd.to_datetime(df_new["ts"]) - pd.Timedelta(minutes=1)).dt.floor("min")
             df_new = df_new.rename(columns={
-                'Open': 'open', 'High': 'high', 'Low': 'low', 'Close': 'close', 'Volume': 'volume'
+                "Open": "open", "High": "high", "Low": "low", "Close": "close", "Volume": "volume"
             })
-            df_new = df_new[['ts', 'open', 'high', 'low', 'close', 'volume']]
-            df_new = df_new[df_new['ts'] > last_ts]
+            df_new = df_new[["ts", "open", "high", "low", "close", "volume"]]
+            df_new = df_new[df_new["ts"] > last_ts].drop_duplicates(subset=["ts"]).sort_values("ts")
 
             if df_new.empty:
                 logger.info("補拉結果跟既有快取重疊，沒有新資料需要接上。")
                 return
 
-            for _, r in df_new.iterrows():
-                self.history_1m.append({
-                    'ts': r['ts'],
-                    'open': float(r['open']),
-                    'high': float(r['high']),
-                    'low': float(r['low']),
-                    'close': float(r['close']),
-                    'volume': int(r['volume'])
-                })
-            # 只保留最後 1000 根，維持跟原本 _init_history 一致的窗口大小
-            self.history_1m = self.history_1m[-1000:]
-
+            new_bars = [
+                {
+                    "ts": pd.to_datetime(r["ts"]).to_pydatetime().replace(tzinfo=None),
+                    "open": float(r["open"]),
+                    "high": float(r["high"]),
+                    "low": float(r["low"]),
+                    "close": float(r["close"]),
+                    "volume": int(r["volume"]),
+                }
+                for _, r in df_new.iterrows()
+            ]
+            added = self._merge_bars_into_history(new_bars)
             logger.info(
-                f"✅ 補拉完成，接上 {len(df_new)} 根新K線，"
-                f"history_1m 目前共 {len(self.history_1m)} 根（最新：{self.history_1m[-1]['ts']}）。"
+                f"✅ 補拉完成，接上 {added} 根新K線，history_1m 目前共 {len(self.history_1m)} 根"
+                f"（最新：{self.history_1m[-1]['ts']}）。"
             )
-
-            # 寫回滾動快取檔，避免下次開機缺口又從頭累積
             self._save_rolling_cache()
-
         except Exception as e:
             logger.warning(f"補拉快取缺口時發生例外：{str(e)}，沿用現有快取繼續運行。")
 
     def _save_rolling_cache(self):
-        """把目前 history_1m 寫回固定檔名的滾動快取，供下次開機直接沿用/繼續補。"""
-        if not self.history_1m:
+        """僅在 shioaji 模式下將 history_1m 寫回專用 MXFR1/MTXR1 滾動快取，絕不污染 TXFR1 歷史檔。"""
+        if self.mode != "shioaji":
             return
+        with self._lock:
+            if not self.history_1m:
+                return
+            snapshot = list(self.history_1m)
         try:
-            from smc_trader.config import DATA_CACHE_DIR
-            os.makedirs(DATA_CACHE_DIR, exist_ok=True)
-            cache_file = os.path.join(DATA_CACHE_DIR, "shioaji_TXFR1_latest.csv")
-            df = pd.DataFrame(self.history_1m)
+            cache_file = self._get_rolling_cache_path()
+            os.makedirs(os.path.dirname(cache_file), exist_ok=True)
+            df = pd.DataFrame(snapshot)
             df.to_csv(cache_file, index=False)
-            logger.info(f"💾 已將最新歷史資料（共 {len(self.history_1m)} 根）寫回滾動快取：{cache_file}")
+            logger.info(f"💾 已將最新歷史資料（共 {len(snapshot)} 根）寫回滾動快取：{cache_file}")
         except Exception as e:
             logger.warning(f"寫回滾動快取失敗：{str(e)}")
 
     def _is_txf_trading_time(self, dt: Optional[datetime.datetime] = None) -> bool:
-        """判斷目前時間是否為台指期（TXF）撮合交易時段。
-        
-        時段劃分：
-        - 日盤：週一至週五 08:45 ~ 13:45
-        - 夜盤前半：週一至週五 15:00 ~ 23:59:59
-        - 夜盤後半：週二至週六 00:00 ~ 05:00 (週一凌晨無夜盤)
-        - 休市：晨間 05:00~08:45 (清算維護)、午後 13:45~15:00、週末 (週六05:00 ~ 週一08:45)
-        """
+        """判斷目前時間是否為台指期撮合交易時段。"""
         if dt is None:
             dt = datetime.datetime.now()
-        weekday = dt.weekday()  # 0=週一, 4=週五, 5=週六, 6=週日
+        weekday = dt.weekday()
         hm = (dt.hour, dt.minute)
-
-        # 週日整天休市
         if weekday == 6:
             return False
-
-        # 週六：僅 00:00 ~ 05:00 延續週五夜盤
         if weekday == 5:
             return hm < (5, 0)
-
-        # 週一：凌晨無夜盤，從 08:45 開始日盤
         if weekday == 0:
-            if (8, 45) <= hm < (13, 45):
-                return True
-            if hm >= (15, 0):
-                return True
-            return False
+            return ((8, 45) <= hm < (13, 45)) or (hm >= (15, 0))
+        return (hm < (5, 0)) or ((8, 45) <= hm < (13, 45)) or (hm >= (15, 0))
 
-        # 週二至週五：00:00~05:00 (前一日夜盤), 08:45~13:45 (日盤), 15:00~24:00 (夜盤)
-        if hm < (5, 0):
-            return True
-        if (8, 45) <= hm < (13, 45):
-            return True
-        if hm >= (15, 0):
-            return True
-
-        return False
+    @staticmethod
+    def _is_off_hours(dt: datetime.datetime) -> bool:
+        t = dt.time()
+        return (datetime.time(13, 45) <= t < datetime.time(15, 0)) or (
+            datetime.time(5, 0) <= t < datetime.time(8, 45)
+        )
 
     def _safe_logout(self):
-        """安全登出 Shioaji API，忽略 Session 已中斷或不存在的錯誤"""
-        if self.api is not None:
+        """安全登出 Shioaji API，忽略 Session 已中斷或不存在的錯誤。"""
+        with self._lock:
+            api = self.api
+        if api is not None:
             try:
-                self.api.logout()
+                api.logout()
             except Exception:
                 pass
 
+    def _reconcile_broker_positions(self) -> None:
+        """開機與斷線重連時向 Shioaji 查詢真實未平倉部位並與本地狀態對帳。"""
+        with self._lock:
+            api = self.api
+            contract = self.contract
+            if api is None or not hasattr(api, "list_positions"):
+                return
+
+            account = getattr(api, "futopt_account", None)
+            if hasattr(api, "update_status"):
+                try:
+                    api.update_status(account)
+                except Exception as e:
+                    logger.warning(f"對帳前 update_status 略過: {e}")
+
+            try:
+                positions = api.list_positions(account) if account is not None else api.list_positions()
+            except Exception as e:
+                logger.warning(f"查詢 Shioaji 真實部位失敗，略過對帳: {e}")
+                return
+
+            target_prefixes = ("MXF", "MTX")
+            if contract is not None:
+                c_code = str(getattr(contract, "code", "")).upper()
+                if c_code[:3] in ("MXF", "MTX"):
+                    target_prefixes = (c_code[:3], "MXF", "MTX")
+
+            long_qty = 0
+            long_val = 0.0
+            short_qty = 0
+            short_val = 0.0
+            for p in positions or []:
+                p_code = str(getattr(p, "code", "")).upper()
+                if p_code and not p_code.startswith(target_prefixes):
+                    continue
+                qty = int(getattr(p, "quantity", 0) or 0)
+                if qty <= 0:
+                    continue
+                price = float(getattr(p, "price", 0.0) or 0.0)
+                act = self._normalize_action(getattr(p, "direction", None))
+                if act == "Buy":
+                    long_qty += qty
+                    long_val += price * qty
+                elif act == "Sell":
+                    short_qty += qty
+                    short_val += price * qty
+
+            net_qty = long_qty - short_qty
+            broker_dir: Optional[str] = None
+            broker_lots = 0
+            broker_avg = 0.0
+            if net_qty > 0:
+                broker_dir = "LONG"
+                broker_lots = net_qty
+                broker_avg = (long_val / long_qty) if long_qty > 0 else 0.0
+            elif net_qty < 0:
+                broker_dir = "SHORT"
+                broker_lots = abs(net_qty)
+                broker_avg = (short_val / short_qty) if short_qty > 0 else 0.0
+
+            if broker_lots > 0 and self.active_position is None:
+                # 券商有真實未平倉部位但本地空手：重建 active_position 接管風控
+                sl_dist = self.max_sl_points
+                if broker_dir == "LONG":
+                    sl_price = broker_avg - sl_dist
+                    tp1_price = broker_avg + sl_dist * self.tp1_rr
+                    tp2_price = broker_avg + sl_dist * self.default_rr
+                else:
+                    sl_price = broker_avg + sl_dist
+                    tp1_price = broker_avg - sl_dist * self.tp1_rr
+                    tp2_price = broker_avg - sl_dist * self.default_rr
+
+                self.active_position = {
+                    "direction": broker_dir,
+                    "entry_price": broker_avg,
+                    "real_entry_price": broker_avg,
+                    "entry_filled_lots": broker_lots,
+                    "entry_fill_value": broker_avg * broker_lots,
+                    "entry_notice_sent": True,
+                    "sl": sl_price,
+                    "sl2": sl_price,
+                    "sl1_hit": False,
+                    "tp1": tp1_price,
+                    "tp2": tp2_price,
+                    "stage": 1,
+                    "signal_level": 1,
+                    "lots": broker_lots,
+                    "addon_count": 0,
+                    "reconciled": True,
+                }
+                self.pending_entry_order = None
+                self.mock_pending_order = None
+                tp_label = "TP" if self.tp_mode == "single" else "TP1"
+                tp_disp = tp2_price if self.tp_mode == "single" else tp1_price
+                warn_msg = (
+                    f"🔄 [部位對帳恢復] 偵測到券商尚有 {broker_dir} {broker_lots} 口 @ {broker_avg:.1f}，"
+                    f"已重建監控接管風控 (SL={sl_price:.1f}, {tp_label}={tp_disp:.1f})。"
+                )
+                logger.warning(warn_msg)
+                send_telegram_notification(warn_msg, chat_id=TELEGRAM_SETTLEMENT_CHAT_ID)
+            elif broker_lots == 0 and self.active_position is not None:
+                # 券商已無部位但本地仍有殘留或 pending_close：清除本地部位
+                logger.warning("⚠️ [部位對帳清理] 券商帳戶已無未平倉部位，清除本地殘留 active_position / pending_close。")
+                self.active_position = None
+            elif broker_lots > 0 and self.active_position is not None:
+                pos = self.active_position
+                # 重連時舊 session 的 pending_close 回報無法送達，先解除過期鎖並校正口數
+                if "pending_close" in pos:
+                    logger.warning("⚠️ [部位對帳解鎖] 重連後清除未結算之 pending_close，並依券商口數校正。")
+                    pos.pop("pending_close", None)
+                pos["direction"] = broker_dir
+                pos["lots"] = broker_lots
+                pos["entry_filled_lots"] = broker_lots
+                if broker_avg > 0:
+                    pos["entry_fill_value"] = broker_avg * broker_lots
+                    pos["real_entry_price"] = broker_avg
+                if "remaining_lots" in pos:
+                    pos["remaining_lots"] = broker_lots
+
     def _setup_shioaji_connection(self, is_reconnect: bool = False):
-        """初始化或重新建立 Shioaji 連線、登入、綁定回報與行情訂閱。"""
+        """初始化或重新建立 Shioaji 連線、登入、對帳與行情訂閱。"""
         if not self.api_key or not self.secret_key:
             raise ValueError("Shioaji 登入資訊不足，請設定 api_key 與 secret_key")
 
-        if is_reconnect:
-            logger.info(f"{C_CYAN}正在自動重新連線 Shioaji API...{C_RESET}")
-            self._safe_logout()
-        else:
-            logger.info(f"{C_CYAN}正在登入 Shioaji API 進行實時監控...{C_RESET}")
+        with self._lock:
+            if is_reconnect:
+                logger.info(f"{C_CYAN}正在自動重新連線 Shioaji API...{C_RESET}")
+                self._safe_logout()
+                # 重連前清除斷線前尚未收線的殘留 K 棒，避免與回補整分 kbars 重複或倒序
+                self.current_bar_1m = None
+            else:
+                logger.info(f"{C_CYAN}正在登入 Shioaji API 進行實時監控...{C_RESET}")
 
-        api = sj.Shioaji(simulation=SHIOAJI_SIMULATION)
-        api.login(api_key=self.api_key, secret_key=self.secret_key, receive_window=60000)
-        logger.info(f"{C_GREEN}登入成功！正在取得台指期近月合約...{C_RESET}")
+            api = sj.Shioaji(simulation=SHIOAJI_SIMULATION)
+            api.login(api_key=self.api_key, secret_key=self.secret_key, receive_window=60000)
+            logger.info(f"{C_GREEN}登入成功！正在取得微台/小台近月合約 ({self.contract_code})...{C_RESET}")
 
-        # 註冊委託/成交回報監聽
-        api.set_order_callback(self._on_order_callback)
+            api.set_order_callback(self._on_order_callback)
 
-        contract = self._resolve_contract(api, "TXFR1")
-        if contract is None:
-            raise ValueError("找不到 TXFR1 期貨合約")
+            contract = self._resolve_contract(api, self.contract_code)
+            if contract is None:
+                raise ValueError(f"找不到 {self.contract_code} 期貨合約")
 
-        self.api = api
-        self.contract = contract
+            self.api = api
+            self.contract = contract
 
-        @api.on_tick_fop_v1()
-        def on_tick(exchange, tick):
-            try:
-                price = float(tick.close)
-                vol = int(tick.volume)
-                dt = tick.datetime  # 格式通常為 datetime 物件
-                self._process_new_tick(price, vol, dt)
-            except Exception as e:
-                logger.exception(f"處理即時 Tick 時發生例外，本筆 tick 已略過: {e}")
+            @api.on_tick_fop_v1()
+            def on_tick(exchange, tick):
+                try:
+                    # 過濾盤前/收盤試撮 Tick
+                    if getattr(tick, "simtrade", 0):
+                        return
+                    price = float(tick.close)
+                    vol = int(tick.volume)
+                    dt = tick.datetime
+                    self._process_new_tick(price, vol, dt)
+                except Exception as e:
+                    logger.exception(f"處理即時 Tick 時發生例外，本筆 tick 已略過: {e}")
 
-        api.quote.subscribe(contract, quote_type=sj.QuoteType.Tick)
-        self.last_tick_time = datetime.datetime.now()
+            api.quote.subscribe(contract, quote_type=sj.QuoteType.Tick)
+            self.last_tick_time = datetime.datetime.now()
 
-        if not is_reconnect:
-            self._init_history()
-            logger.info(f"{C_GREEN}訂閱商品: {contract.code} - {contract.name}{C_RESET}")
-            logger.info(f"{C_YELLOW}開始接收即時報價，按下 Ctrl+C 結束監控。{C_RESET}")
-            logger.info("=" * 60)
-            logger.info(f"{C_GREEN}訂閱成功！正在進行初始 SMC 結構運算...{C_RESET}")
-            try:
-                self._analyze_and_print_state(trigger_actions=False)
-            except Exception as e:
-                logger.warning(f"初始 SMC 運算提醒: {str(e)}")
-        else:
-            logger.info(f"🔄 正在補拉斷線期間的歷史 K 線缺口...")
-            try:
-                self._backfill_history_gap()
-            except Exception as gap_err:
-                logger.warning(f"重連補拉缺口提醒: {gap_err}")
-            try:
-                self._analyze_and_print_state(trigger_actions=False)
-            except Exception as e:
-                logger.warning(f"重連 SMC 運算提醒: {str(e)}")
-            logger.info(f"{C_GREEN}✅ Shioaji 重連完成！已恢復即時報價監聽。{C_RESET}")
+            if not is_reconnect:
+                self._init_history()
+                self._reconcile_broker_positions()
+                logger.info(f"{C_GREEN}訂閱商品: {contract.code} - {contract.name}{C_RESET}")
+                logger.info(f"{C_YELLOW}開始接收即時報價，按下 Ctrl+C 結束監控。{C_RESET}")
+                logger.info("=" * 60)
+                logger.info(f"{C_GREEN}訂閱成功！正在進行初始 SMC 結構運算...{C_RESET}")
+                try:
+                    self._analyze_and_print_state(trigger_actions=False)
+                except Exception as e:
+                    logger.warning(f"初始 SMC 運算提醒: {str(e)}")
+            else:
+                logger.info("🔄 正在補拉斷線期間的歷史 K 線缺口...")
+                try:
+                    self._backfill_history_gap()
+                except Exception as gap_err:
+                    logger.warning(f"重連補拉缺口提醒: {gap_err}")
+                self._reconcile_broker_positions()
+                try:
+                    self._analyze_and_print_state(trigger_actions=False)
+                except Exception as e:
+                    logger.warning(f"重連 SMC 運算提醒: {str(e)}")
+                logger.info(f"{C_GREEN}✅ Shioaji 重連完成！已恢復即時報價監聽。{C_RESET}")
 
     def _place_shioaji_order_with_retry(self, order, purpose: str = "委託"):
-        """安全送出 Shioaji 委託，若遇 401 / Token is expired / Session error 自動重新登入並重試一次。"""
-        if self.api is None or self.contract is None:
-            raise RuntimeError("Shioaji API 或合約尚未初始化")
+        """僅對送出前認證錯誤（401/Token/Session）自動重登重試一次，避免斷線重試造成重複下單。"""
+        with self._lock:
+            if self.api is None or self.contract is None:
+                raise RuntimeError("Shioaji API 或合約尚未初始化")
 
-        max_attempts = 2
-        for attempt in range(1, max_attempts + 1):
-            try:
-                trade = self.api.place_order(self.contract, order)
-                return trade
-            except Exception as e:
-                err_str = str(e)
-                is_auth_error = any(kw in err_str for kw in [
-                    "401", "Token is expired", "Session error", "SessionNotEstablished",
-                    "NotReady", "Connection reset", "Broken pipe"
-                ])
-                if is_auth_error and attempt < max_attempts:
-                    logger.warning(
-                        f"⚠️ [Shioaji 下單攔截] {purpose} 送出時發生認證/連線異常 ({err_str})，"
-                        f"正在自動重新登入並刷新 Token (第 {attempt} 次重試)..."
+            max_attempts = 2
+            for attempt in range(1, max_attempts + 1):
+                try:
+                    trade = self.api.place_order(self.contract, order)
+                    return trade
+                except Exception as e:
+                    err_str = str(e)
+                    is_auth_error = any(
+                        kw in err_str
+                        for kw in (
+                            "401",
+                            "Token is expired",
+                            "Session error",
+                            "SessionNotEstablished",
+                            "NotReady",
+                        )
                     )
-                    try:
-                        self._setup_shioaji_connection(is_reconnect=True)
-                        continue
-                    except Exception as relogin_err:
-                        logger.error(f"❌ 緊急重新登入失敗: {relogin_err}")
+                    if is_auth_error and attempt < max_attempts:
+                        logger.warning(
+                            f"⚠️ [Shioaji 下單攔截] {purpose} 送出時發生認證異常 ({err_str})，"
+                            f"正在自動重新登入並刷新 Token (第 {attempt} 次重試)..."
+                        )
+                        try:
+                            self._setup_shioaji_connection(is_reconnect=True)
+                            continue
+                        except Exception as relogin_err:
+                            logger.error(f"❌ 緊急重新登入失敗: {relogin_err}")
+                            raise
+                    else:
                         raise
-                else:
-                    raise
 
     def run(self):
-        """啟動監控"""
+        """啟動監控（shioaji 模式失敗時直接報錯終止，嚴禁靜默切換至 mock）。"""
         try:
             if self.mode == "shioaji":
                 try:
@@ -501,167 +839,374 @@ class LiveMonitor:
                     logger.info("監控已手動終止。")
                     return
                 except Exception as e:
-                    logger.error(f"Shioaji 真實監控啟動失敗: {str(e)}")
-                    logger.warning(f"將自動轉為模擬即時監控模式運行。")
-                    self.mode = "mock"
-
-            if self.mode == "mock":
+                    logger.error(f"❌ Shioaji 實盤監控異常終止（禁止退回 mock）: {str(e)}")
+                    raise
+            elif self.mode == "mock":
                 try:
                     self._run_mock()
                 except KeyboardInterrupt:
                     logger.info("模擬監控已手動終止。")
                     return
         finally:
+            self._flush_current_bar_on_session_close(datetime.datetime.now(), allow_isq=False)
             self._save_rolling_cache()
             self._safe_logout()
+            flush_telegram_queue(timeout=2.0)
+
+    def _run_isq_cleanup(self, ref_dt: datetime.datetime) -> None:
+        """於日盤收盤/當沖強平時段執行：撤銷未成交掛單並強平在途持倉，不觸發新開倉。"""
+        with self._lock:
+            if self.pending_entry_order is not None:
+                self._cancel_pending_entry_order("⏰ 當沖強平時段撤銷未成交掛單")
+            pos = self.active_position
+            if pos is not None and "pending_close" not in pos:
+                close_lots = pos.get("remaining_lots", pos.get("lots", 0))
+                if close_lots > 0:
+                    self._send_close_order(
+                        close_lots,
+                        "FINAL",
+                        f"⏰ 當沖強制平倉 ({INTRADAY_EXIT_START}-{INTRADAY_EXIT_END})",
+                    )
+
+    def _flush_current_bar_on_session_close(
+        self, now: Optional[datetime.datetime] = None, allow_isq: bool = True
+    ) -> None:
+        """進入休市（13:45 / 05:00）或結束時強制將進行中 K 棒歸檔入 history_1m，絕不觸發新開倉。"""
+        if now is None:
+            now = datetime.datetime.now()
+        flushed = False
+        with self._lock:
+            if self.current_bar_1m is not None:
+                bar = dict(self.current_bar_1m)
+                self.current_bar_1m = None
+                self._merge_bars_into_history([bar])
+                flushed = True
+                logger.info(f"📥 [休市強制收線] 已將未收盤 K 棒 ({bar['ts']}) 歸檔至 history_1m。")
+            if allow_isq and self.isq_mode:
+                t = now.time()
+                if datetime.time(13, 45) <= t < datetime.time(15, 0):
+                    self._run_isq_cleanup(now)
+        if flushed:
+            self._save_rolling_cache()
 
     def _run_shioaji(self):
-        """使用 Shioaji API 真實訂閱台指期監控"""
+        """使用 Shioaji API 真實訂閱台指期監控。"""
         self._setup_shioaji_connection(is_reconnect=False)
 
-        # 保持執行，監控即時報價與連線健康度
-        RECONNECT_TIMEOUT_SECONDS = 90  # 交易時段超過 90 秒無 tick 即判定斷線重連
-        MARKET_CLOSED_LOG_INTERVAL = 300  # 非交易時段每 5 分鐘印一次待機日誌
+        RECONNECT_TIMEOUT_SECONDS = 90
+        MARKET_CLOSED_LOG_INTERVAL = 300
         last_closed_notice_time = 0.0
         reconnect_cooldown_until = 0.0
         consecutive_reconnect_failures = 0
+        was_trading = self._is_txf_trading_time(datetime.datetime.now())
 
-        try:
-            while True:
-                time.sleep(1)
-                now = datetime.datetime.now()
-                is_trading = self._is_txf_trading_time(now)
+        while True:
+            time.sleep(1)
+            now = datetime.datetime.now()
+            is_trading = self._is_txf_trading_time(now)
 
-                if self.last_tick_time is not None:
-                    idle = (now - self.last_tick_time).total_seconds()
-                else:
-                    idle = 0.0
+            if was_trading and not is_trading:
+                # 剛進入休市（13:45 或 05:00）：立即強制收線並執行 ISQ 清理
+                self._flush_current_bar_on_session_close(now, allow_isq=True)
+            was_trading = is_trading
 
-                if is_trading:
-                    # 交易時段：檢查是否逾時無報價
-                    if idle >= RECONNECT_TIMEOUT_SECONDS:
-                        current_ts = time.time()
-                        if current_ts >= reconnect_cooldown_until:
-                            logger.warning(
-                                f"⚠️ [連線中斷警報] 目前為台指期交易時段，但已 {int(idle)} 秒未收到即時報價！"
-                                f"判定行情連線中斷或 Token 已過期，啟動自動重連與補拉缺口機制..."
-                            )
-                            try:
-                                self._setup_shioaji_connection(is_reconnect=True)
-                                consecutive_reconnect_failures = 0
-                                reconnect_cooldown_until = current_ts + 30.0
-                            except Exception as rec_err:
-                                consecutive_reconnect_failures += 1
-                                wait_sec = min(30 * consecutive_reconnect_failures, 180)
-                                reconnect_cooldown_until = current_ts + wait_sec
-                                logger.error(
-                                    f"❌ 自動重連失敗 (連續第 {consecutive_reconnect_failures} 次): {rec_err}，"
-                                    f"將於 {wait_sec} 秒後再次嘗試重連..."
-                                )
-                else:
-                    # 非交易時段（休市 / 維護）：正常待機
+            with self._lock:
+                last_tick = self.last_tick_time
+            idle = (now - last_tick).total_seconds() if last_tick is not None else 0.0
+
+            if is_trading:
+                if idle >= RECONNECT_TIMEOUT_SECONDS:
                     current_ts = time.time()
-                    if current_ts - last_closed_notice_time >= MARKET_CLOSED_LOG_INTERVAL:
-                        logger.info(f"🌙 [非交易時段待機中] 台指期目前休市或盤後維護中，等待開盤...")
-                        last_closed_notice_time = current_ts
+                    if current_ts >= reconnect_cooldown_until:
+                        logger.warning(
+                            f"⚠️ [連線中斷警報] 目前為台指期交易時段，但已 {int(idle)} 秒未收到即時報價！"
+                            f"啟動自動重連、補拉缺口與部位對帳..."
+                        )
+                        try:
+                            self._setup_shioaji_connection(is_reconnect=True)
+                            consecutive_reconnect_failures = 0
+                            reconnect_cooldown_until = current_ts + 30.0
+                        except Exception as rec_err:
+                            consecutive_reconnect_failures += 1
+                            wait_sec = min(30 * consecutive_reconnect_failures, 180)
+                            reconnect_cooldown_until = current_ts + wait_sec
+                            logger.error(
+                                f"❌ 自動重連失敗 (連續第 {consecutive_reconnect_failures} 次): {rec_err}，"
+                                f"將於 {wait_sec} 秒後再次嘗試重連..."
+                            )
+            else:
+                current_ts = time.time()
+                if current_ts - last_closed_notice_time >= MARKET_CLOSED_LOG_INTERVAL:
+                    logger.info("🌙 [非交易時段待機中] 台指期目前休市或盤後維護中，等待開盤...")
+                    last_closed_notice_time = current_ts
 
-        except KeyboardInterrupt:
-            raise
+    def _handle_order_status_event(self, msg: Dict[str, Any]) -> None:
+        """處理 OrderState.FuturesOrder：於拒單/失敗/刪單時清除幽靈部位、回滾加碼或解鎖 pending_close。"""
+        rejected, err_detail = self._is_order_rejected_or_cancelled(msg)
+        if not rejected:
+            return
+
+        ord_id = self._extract_order_id(msg)
+        ord_part = msg.get("order") if isinstance(msg.get("order"), dict) else {}
+        action = self._normalize_action(ord_part.get("action") or msg.get("action"))
+
+        # 1. 若為尚未開倉的限價掛單被取消/拒絕
+        pending = self.pending_entry_order
+        if pending is not None:
+            pending_action = "Buy" if pending["direction"] == "LONG" else "Sell"
+            pending_id = pending.get("ordno")
+            if (ord_id and pending_id and ord_id == pending_id) or (action == pending_action and self.active_position is None):
+                self.pending_entry_order = None
+                self.mock_pending_order = None
+                logger.warning(f"⚠️ [委託取消/拒單] 未成交限價進場單已解除 ({err_detail})")
+                return
+
+        pos = self.active_position
+        if not pos:
+            return
+
+        entry_action = "Buy" if pos["direction"] == "LONG" else "Sell"
+        close_action = "Sell" if pos["direction"] == "LONG" else "Buy"
+
+        # 2. 若為平倉單拒單/取消：立即解除 pending_close（與對應 sl1_hit/pending_reverse_order）
+        if "pending_close" in pos:
+            close_info = pos["pending_close"]
+            close_id = close_info.get("ordno")
+            if (ord_id and close_id and ord_id == close_id) or (action == close_action) or (action is None):
+                pos.pop("pending_close", None)
+                if close_info.get("stage_type") == "SL1":
+                    pos["sl1_hit"] = False
+                if close_info.get("stage_type") == "REVERSE":
+                    pos.pop("pending_reverse_order", None)
+                logger.error(f"❌ [平倉委託拒單/取消] 已解除 pending_close 死鎖 ({err_detail})")
+                send_telegram_notification(
+                    f"🚨 <b>[平倉委託拒單/取消]</b> 已自動解除鎖定將重試\n原因：<code>{err_detail}</code>",
+                    chat_id=TELEGRAM_SETTLEMENT_CHAT_ID,
+                )
+                return
+
+        # 3. 若為加碼單拒單/取消：還原 _pre_addon_snapshot
+        if pos.get("pending_addon") is not None:
+            addon_info = pos["pending_addon"]
+            addon_id = addon_info.get("ordno")
+            if (ord_id and addon_id and ord_id == addon_id) or (action == entry_action) or (action is None):
+                snap = pos.pop("_pre_addon_snapshot", None)
+                pos.pop("pending_addon", None)
+                if isinstance(snap, dict):
+                    for k, v in snap.items():
+                        if v is None and k == "remaining_lots":
+                            pos.pop("remaining_lots", None)
+                        else:
+                            pos[k] = v
+                logger.warning(f"⚠️ [加碼委託拒單/取消] 已回滾部位至加碼前狀態 ({err_detail})")
+                return
+
+        # 4. 初倉委託拒單/取消：0 成交則清除幽靈部位；部分成交則把口數對齊實得口數
+        if action == entry_action or action is None:
+            filled = int(pos.get("entry_filled_lots", 0) or 0)
+            if filled <= 0:
+                self.active_position = None
+                logger.error(f"❌ [初倉委託拒單/取消] 0 口成交，已清除本地幽靈部位 ({err_detail})")
+                send_telegram_notification(
+                    f"🚨 <b>[初倉委託拒單/取消]</b> 已清除本地未成交部位\n原因：<code>{err_detail}</code>",
+                    chat_id=TELEGRAM_SETTLEMENT_CHAT_ID,
+                )
+            elif filled < pos.get("lots", filled):
+                pos["lots"] = filled
+                if "remaining_lots" in pos:
+                    pos["remaining_lots"] = filled
+                logger.warning(f"⚠️ [初倉部分成交後取消] 部位口數已鎖定為實得 {filled} 口 ({err_detail})")
+
+    def _activate_pending_entry_on_deal(self, fill_price: float, fill_qty: int, ord_id: Optional[str]) -> bool:
+        """當 pending_entry_order 收到進場 FuturesDeal 時轉為 active_position。"""
+        pending = self.pending_entry_order
+        if pending is None:
+            return False
+
+        self.pending_entry_order = None
+        self.mock_pending_order = None
+
+        target_lots = int(pending.get("lots", 2))
+        pos = dict(pending)
+        pos.pop("bars_pending", None)
+        pos["target_lots"] = target_lots
+        pos["lots"] = fill_qty
+        pos["entry_filled_lots"] = fill_qty
+        pos["entry_fill_value"] = fill_price * fill_qty
+        pos["real_entry_price"] = fill_price
+        if pending.get("trade") is not None:
+            pos["entry_trade"] = pending["trade"]
+        if ord_id:
+            pos["entry_ordno"] = ord_id
+
+        # 限價單成交後以實際成交均價重算 SL / TP1 / TP2（維持既定點距邏輯）
+        if self.entry_mode == "limit":
+            dist1 = abs(float(pending["entry_price"]) - float(pending["sl"]))
+            dist1 = max(self.min_sl_points, min(self.max_sl_points, dist1))
+            if pos["direction"] == "LONG":
+                pos["sl"] = fill_price - dist1
+                if self.sl_mode == "two_stage" and pending.get("sl2") is not None and not pd.isna(pending["sl2"]):
+                    dist2 = max(dist1, min(self.max_sl_points, abs(float(pending["entry_price"]) - float(pending["sl2"]))))
+                    pos["sl2"] = fill_price - dist2
+                else:
+                    pos["sl2"] = pos["sl"]
+                pos["tp1"] = fill_price + dist1 * self.tp1_rr
+                pos["tp2"] = fill_price + dist1 * self.default_rr
+            else:
+                pos["sl"] = fill_price + dist1
+                if self.sl_mode == "two_stage" and pending.get("sl2") is not None and not pd.isna(pending["sl2"]):
+                    dist2 = max(dist1, min(self.max_sl_points, abs(float(pending["sl2"]) - float(pending["entry_price"]))))
+                    pos["sl2"] = fill_price + dist2
+                else:
+                    pos["sl2"] = pos["sl"]
+                pos["tp1"] = fill_price - dist1 * self.tp1_rr
+                pos["tp2"] = fill_price - dist1 * self.default_rr
+            pos["entry_price"] = fill_price
+
+        self.active_position = pos
+        return True
 
     def _on_order_callback(self, stat: Any, msg: dict):
-        """處理 Shioaji 委託與成交回報"""
+        """處理 Shioaji 委託回報 (FuturesOrder) 與成交回報 (FuturesDeal)。"""
         try:
-            # [FIX] 原本寫的是 `sj.OrderState.TDeal`，但 Shioaji SDK 的 OrderState
-            # 只有 StockOrder / StockDeal / FuturesOrder / FuturesDeal 四種成員，
-            # 根本沒有 TDeal，一執行就丟 AttributeError（被下面的 except 悄悄吃掉，
-            # 只留一行 error log）。期貨成交要用 FuturesDeal，這正是
-            # 「平倉戰報那個 Telegram 群組完全沒訊息」的 root cause：
-            # 每一筆真實成交回報都在這裡失敗，_process_settlement_deal 從未被呼叫過。
-            futures_deal = getattr(sc, 'OrderState', None) and sc.OrderState.FuturesDeal
-            if stat == futures_deal or getattr(stat, 'name', '') == 'FuturesDeal':
-                action = msg.get('action')
-                price = msg.get('price')
-                qty = msg.get('quantity')
-                print()  # 換行，避免與即時報價的 \r 衝撞
-                logger.info(f"⚡ [成交回報] Action: {action}, 價格: {price}, 口數: {qty}")
-                
-                pos = self.active_position
-                if not pos:
+            with self._lock:
+                os_cls = getattr(sj, "OrderState", None) or getattr(sc, "OrderState", None)
+                futures_order = getattr(os_cls, "FuturesOrder", None)
+                if stat == futures_order or getattr(stat, "name", "") == "FuturesOrder":
+                    self._handle_order_status_event(msg)
                     return
-                
-                # Entry and add-on orders may fill in multiple pieces. Keep a
-                # quantity-weighted basis so realized PnL reflects all executions.
-                if 'pending_close' not in pos:
-                    fill_qty = int(qty)
-                    pos['entry_filled_lots'] = pos.get('entry_filled_lots', 0) + fill_qty
-                    pos['entry_fill_value'] = pos.get('entry_fill_value', 0.0) + float(price) * fill_qty
-                    if pos['entry_filled_lots']:
-                        pos['real_entry_price'] = pos['entry_fill_value'] / pos['entry_filled_lots']
 
-                if 'pending_close' not in pos and not pos.get('entry_notice_sent', False):
-                    pos['entry_notice_sent'] = True
-                    # Send one open report on the first actual fill.
-                    direction = pos.get('direction', 'UNKNOWN')
-                    dir_label = "多單市價買" if direction == "LONG" else "空單市價賣"
-                    dt_str = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-                    e_int = int(round(float(price)))
-                    sl_int = int(round(pos.get('sl', 0)))
-                    tp_int = int(round(pos.get('tp1', 0)))
-                    lots = pos.get('lots', 2)
-                    
-                    open_msg = (
-                        f"🆕 <b>[SMC 真實開倉戰報]</b>\n"
-                        f"━━━━━━━━━━━━━━━━━━\n"
-                        f"<b>成交時間</b>：{dt_str}\n"
-                        f"<b>交易方向</b>：{direction} ({dir_label})\n"
-                        f"<b>成交價格</b>：<code>{e_int}</code>\n"
-                        f"<b>設定 SL</b>：<code>{sl_int}</code>｜<b>目標 TP1</b>：<code>{tp_int}</code>\n"
-                        f"<b>持倉部位</b>：{lots} 口"
-                    )
-                    send_telegram_notification(open_msg, chat_id=TELEGRAM_SETTLEMENT_CHAT_ID)
-                
-                # 若有正在等待的平倉單
-                if 'pending_close' in pos:
-                    close_info = pos['pending_close']
-                    exit_price = float(price)
-                    close_lots = int(qty)
-                    
-                    close_info['filled_lots'] = close_info.get('filled_lots', 0) + close_lots
-                    close_info['total_value'] = close_info.get('total_value', 0.0) + exit_price * close_lots
-                    
-                    # 若已全數成交
-                    if close_info['filled_lots'] >= close_info['req_lots']:
-                        avg_exit = close_info['total_value'] / close_info['filled_lots']
-                        self._process_settlement_deal(avg_exit, close_info)
-                        del pos['pending_close']
+                futures_deal = getattr(os_cls, "FuturesDeal", None)
+                if stat == futures_deal or getattr(stat, "name", "") == "FuturesDeal":
+                    action = self._normalize_action(msg.get("action"))
+                    price = float(msg.get("price"))
+                    fill_qty = int(msg.get("quantity"))
+                    ord_id = self._extract_order_id(msg)
+                    print()
+                    logger.info(f"⚡ [成交回報] Action: {action or msg.get('action')}, 價格: {price}, 口數: {fill_qty}")
+
+                    if fill_qty <= 0:
+                        return
+
+                    # 限價掛單首次成交
+                    if self.active_position is None and self.pending_entry_order is not None:
+                        pending_action = "Buy" if self.pending_entry_order["direction"] == "LONG" else "Sell"
+                        if action is None or action == pending_action:
+                            self._activate_pending_entry_on_deal(price, fill_qty, ord_id)
+                            pos = self.active_position
+                            self._send_open_report_if_needed(pos, price)
+                            return
+
+                    pos = self.active_position
+                    if not pos:
+                        logger.warning(f"⚠️ 收到無對應持倉之成交回報，已略過: Action={action}, 價格={price}, 口數={fill_qty}")
+                        return
+
+                    entry_action = "Buy" if pos["direction"] == "LONG" else "Sell"
+                    close_action = "Sell" if pos["direction"] == "LONG" else "Buy"
+
+                    # 嚴格依 action 區分開倉/加碼 vs 平倉成交；即使在 pending_close 期間遲到的進場成交也不得誤算為平倉
+                    if action == entry_action or (action is None and "pending_close" not in pos):
+                        pos["entry_filled_lots"] = pos.get("entry_filled_lots", 0) + fill_qty
+                        pos["entry_fill_value"] = pos.get("entry_fill_value", 0.0) + price * fill_qty
+                        pos["real_entry_price"] = pos["entry_fill_value"] / pos["entry_filled_lots"]
+
+                        if pos.get("pending_addon") is not None:
+                            addon_info = pos["pending_addon"]
+                            addon_info["filled_lots"] = addon_info.get("filled_lots", 0) + fill_qty
+                            prev_base = int(addon_info.get("base_lots", pos.get("remaining_lots", pos.get("lots", 0))))
+                            pos["lots"] = prev_base + addon_info["filled_lots"]
+                            if "remaining_lots" in pos:
+                                pos["remaining_lots"] = pos["lots"]
+                            if addon_info["filled_lots"] >= addon_info["req_lots"]:
+                                pos["addon_count"] = pos.get("addon_count", 0) + 1
+                                pos.pop("pending_addon", None)
+                                pos.pop("_pre_addon_snapshot", None)
+                                pos.pop("remaining_lots", None)
+                        elif pos.get("target_lots") and pos["entry_filled_lots"] > pos.get("lots", 0):
+                            pos["lots"] = min(pos["entry_filled_lots"], pos["target_lots"])
+
+                        self._send_open_report_if_needed(pos, price)
+                        return
+
+                    if action == close_action or (action is None and "pending_close" in pos):
+                        if "pending_close" not in pos:
+                            logger.warning(
+                                f"⚠️ 收到平倉方向成交但本地無 pending_close (Action={action}, qty={fill_qty}, price={price})，已略過。"
+                            )
+                            return
+                        close_info = pos["pending_close"]
+                        close_info["filled_lots"] = close_info.get("filled_lots", 0) + fill_qty
+                        close_info["total_value"] = close_info.get("total_value", 0.0) + price * fill_qty
+
+                        if close_info["filled_lots"] >= close_info["req_lots"]:
+                            avg_exit = close_info["total_value"] / close_info["filled_lots"]
+                            pos.pop("pending_close", None)
+                            self._process_settlement_deal(avg_exit, close_info)
         except Exception as e:
-            logger.error(f"處理成交回報失敗: {e}")
+            logger.error(f"處理成交/委託回報失敗: {e}")
+
+    def _send_open_report_if_needed(self, pos: Dict[str, Any], fill_price: float) -> None:
+        if pos.get("entry_notice_sent", False):
+            return
+        pos["entry_notice_sent"] = True
+        direction = pos.get("direction", "UNKNOWN")
+        dir_label = "多單買進" if direction == "LONG" else "空單賣出"
+        dt_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        e_int = int(round(float(fill_price)))
+        sl_int = int(round(pos.get("sl", 0)))
+        if self.tp_mode == "single":
+            tp_int = int(round(pos.get("tp2", pos.get("tp1", 0))))
+            tp_label = "目標 TP"
+        else:
+            tp_int = int(round(pos.get("tp1", 0)))
+            tp_label = "目標 TP1"
+        lots = pos.get("target_lots", pos.get("lots", 2))
+        contract_label = getattr(self.contract, "code", None) or self.contract_code
+
+        open_msg = (
+            f"🆕 <b>[SMC 開倉戰報 - {contract_label}]</b>\n"
+            f"━━━━━━━━━━━━━━━━━━\n"
+            f"<b>成交時間</b>：{dt_str}\n"
+            f"<b>交易方向</b>：{direction} ({dir_label})\n"
+            f"<b>成交價格</b>：<code>{e_int}</code>\n"
+            f"<b>設定 SL</b>：<code>{sl_int}</code>｜<b>{tp_label}</b>：<code>{tp_int}</code>\n"
+            f"<b>委託口數</b>：{lots} 口"
+        )
+        send_telegram_notification(open_msg, chat_id=TELEGRAM_SETTLEMENT_CHAT_ID)
+
+    def _latest_price(self) -> Optional[float]:
+        with self._lock:
+            if self.current_bar_1m is not None:
+                return float(self.current_bar_1m["close"])
+            if self.history_1m:
+                return float(self.history_1m[-1]["close"])
+            return None
 
     def _process_settlement_deal(self, exit_price: float, close_info: dict):
-        """處理平倉完全成交後的損益計算與 Telegram 通知"""
+        """處理平倉完全成交後的損益計算與 Telegram 通知。"""
         pos = self.active_position
-        if not pos: return
-        
-        dt_str = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-        dir_label = "多單 (LONG)" if pos['direction'] == 'LONG' else "空單 (SHORT)"
-        entry_p = pos.get('real_entry_price', pos['entry_price'])
-        req_lots = close_info['req_lots']
-        stage_type = close_info['stage_type'] # 'SL', 'TP1', 'FINAL', 'REVERSE'
-        reason = close_info['reason']
-        
-        net_pts, net_pnl = self._calc_pnl(entry_p, exit_price, pos['direction'], req_lots)
-        
-        # 將本次淨損益累計到本地餘額暫存檔
+        if not pos:
+            return
+
+        dt_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        dir_label = "多單 (LONG)" if pos["direction"] == "LONG" else "空單 (SHORT)"
+        entry_p = pos.get("real_entry_price", pos["entry_price"])
+        req_lots = close_info["req_lots"]
+        stage_type = close_info["stage_type"]
+        reason = close_info["reason"]
+        contract_label = getattr(self.contract, "code", None) or self.contract_code
+
+        net_pts, net_pnl = self._calc_pnl(entry_p, exit_price, pos["direction"], req_lots)
         self._update_balance(net_pnl)
         balance_str = f"{self._get_balance():+,.0f} NTD"
-                
-        # 根據階段發送對應戰報
-        if stage_type == 'SL' or stage_type == 'SL1':
-            stage_name = "停損出場" if stage_type == 'SL' else "分批停損 (SL1)"
+
+        if stage_type in ("SL", "SL1"):
+            stage_name = "停損出場" if stage_type == "SL" else "分批停損 (SL1)"
             msg = (
-                f"🛑 <b>[SMC 真實平倉戰報 - {stage_name}]</b>\n"
+                f"🛑 <b>[SMC 平倉戰報 - {stage_name}]</b>\n"
                 f"━━━━━━━━━━━━━━━━━━\n"
-                f"<b>交易標的</b>：台指期近月 (TXFR1)\n"
+                f"<b>交易標的</b>：台指期微/小台 ({contract_label})\n"
                 f"<b>交易方向</b>：{dir_label}\n"
                 f"<b>平倉時間</b>：{dt_str}\n"
                 f"<b>平倉原因</b>：{reason}\n\n"
@@ -673,37 +1218,31 @@ class LiveMonitor:
             )
             logger.signal(f"平倉戰報 ({stage_name}): {net_pnl:+,.0f} NTD")
             send_telegram_notification(msg, chat_id=TELEGRAM_SETTLEMENT_CHAT_ID)
-            
-            if stage_type == 'SL1':
-                pos['pnl_stage1'] = pos.get('pnl_stage1', 0.0) + net_pnl
-                pos['remaining_lots'] = pos.get('lots', 2) - req_lots
+
+            if stage_type == "SL1":
+                pos["pnl_stage1"] = pos.get("pnl_stage1", 0.0) + net_pnl
+                pos["remaining_lots"] = max(0, pos.get("lots", 2) - req_lots)
                 self._remove_closed_entry_basis(pos, entry_p, req_lots)
             else:
-                if 'pending_new_order' in pos:
-                    new_ord = pos.pop('pending_new_order')
+                if "pending_new_order" in pos:
+                    new_ord = pos.pop("pending_new_order")
                     self.active_position = None
-                    logger.info(f"🚀 [接力開倉] 停損平倉結算完成，送出等待中的 {new_ord['direction']} 新倉")
-                    self._place_simulated_2stage_order(
-                        new_ord['direction'], new_ord['entry_price'], new_ord['sl_price'],
-                        new_ord['tp1_price'], signal_level=new_ord['signal_level'],
-                        lots=new_ord['lots'], sl2_price=new_ord.get('sl2_price')
-                    )
+                    self._dispatch_queued_order(new_ord, "接力開倉")
                 else:
                     self.active_position = None
-            
-        elif stage_type == 'TP1':
-            pos['stage'] = 2
-            # Use the execution-weighted basis. Add-on fills can materially move
-            # the true break-even level away from the original signal price.
-            pos['sl'] = pos.get('real_entry_price', pos['entry_price'])
-            pos['pnl_stage1'] = net_pnl
-            pos['remaining_lots'] = pos.get('lots', 2) - req_lots
+
+        elif stage_type == "TP1":
+            pos["stage"] = 2
+            pos["sl"] = pos.get("real_entry_price", pos["entry_price"])
+            pos["sl2"] = pos["sl"]
+            pos["pnl_stage1"] = net_pnl
+            pos["remaining_lots"] = max(0, pos.get("lots", 2) - req_lots)
             self._remove_closed_entry_basis(pos, entry_p, req_lots)
-            
+
             msg = (
-                f"🎉 <b>[SMC 真實平倉戰報 - 部分停利]</b>\n"
+                f"🎉 <b>[SMC 平倉戰報 - 部分停利]</b>\n"
                 f"━━━━━━━━━━━━━━━━━━\n"
-                f"<b>交易標的</b>：台指期近月 (TXFR1)\n"
+                f"<b>交易標的</b>：台指期微/小台 ({contract_label})\n"
                 f"<b>交易方向</b>：{dir_label}\n"
                 f"<b>平倉時間</b>：{dt_str}\n"
                 f"<b>平倉原因</b>：{reason}\n\n"
@@ -716,13 +1255,13 @@ class LiveMonitor:
             )
             logger.signal(f"平倉戰報 (TP1): {net_pnl:+,.0f} NTD")
             send_telegram_notification(msg, chat_id=TELEGRAM_SETTLEMENT_CHAT_ID)
-            
-        elif stage_type == 'FINAL' or stage_type == 'REVERSE':
-            tot_pnl = pos.get('pnl_stage1', 0.0) + net_pnl
+
+        elif stage_type in ("FINAL", "REVERSE"):
+            tot_pnl = pos.get("pnl_stage1", 0.0) + net_pnl
             msg = (
-                f"🎯 <b>[SMC 真實平倉戰報 - 最終結算]</b>\n"
+                f"🎯 <b>[SMC 平倉戰報 - 最終結算]</b>\n"
                 f"━━━━━━━━━━━━━━━━━━\n"
-                f"<b>交易標的</b>：台指期近月 (TXFR1)\n"
+                f"<b>交易標的</b>：台指期微/小台 ({contract_label})\n"
                 f"<b>交易方向</b>：{dir_label}\n"
                 f"<b>平倉時間</b>：{dt_str}\n"
                 f"<b>平倉原因</b>：{reason}\n\n"
@@ -735,867 +1274,1040 @@ class LiveMonitor:
             )
             logger.signal(f"平倉戰報 (最終): {tot_pnl:+,.0f} NTD")
             send_telegram_notification(msg, chat_id=TELEGRAM_SETTLEMENT_CHAT_ID)
-            
-            if stage_type == 'REVERSE' and 'pending_reverse_order' in pos:
-                rev = pos.pop('pending_reverse_order')
-                if 'pending_new_order' in pos:
-                    # [FIX] 邊界情況：反手平倉還在等成交回報時，又冒出第三個訊號被排進
-                    # pending_new_order。反手優先執行，這筆排隊單目前沒有地方接手，
-                    # 至少要留下明確記錄，不要讓它悄悄消失、事後完全查不出發生過什麼事。
-                    dropped = pos.pop('pending_new_order')
-                    logger.warning(f"⚠️ 反手平倉完成，但同時有一筆排隊中的訊號（{dropped['direction']} @ {dropped['entry_price']}）因為反手優先執行而被捨棄，未進場。")
+
+            if stage_type == "REVERSE" and "pending_reverse_order" in pos:
+                rev = pos.pop("pending_reverse_order")
+                if "pending_new_order" in pos:
+                    dropped = pos.pop("pending_new_order")
+                    logger.warning(
+                        f"⚠️ 反手平倉完成，捨棄排隊中的訊號（{dropped['direction']} @ {dropped['entry_price']}）。"
+                    )
                 self.active_position = None
-                logger.info(f"🔄 [反手開倉] 平倉結算完成，送出 {rev['direction']} 1 口新倉")
-                # TODO: 真實環境若平倉確認延遲，建議在此用最新價格(current_price)再檢查一次是否跳空超過 300 點
-                self._place_simulated_2stage_order(
-                    rev['direction'], rev['entry_price'], rev['sl_price'],
-                    rev['tp1_price'], signal_level=2,
-                    lots=1, sl2_price=rev.get('sl2_price')
-                )
-            elif stage_type == 'FINAL' and 'pending_new_order' in pos:
-                new_ord = pos.pop('pending_new_order')
+                self._dispatch_queued_order(rev, "反手開倉", default_lots=2, default_level=2)
+            elif stage_type == "FINAL" and "pending_new_order" in pos:
+                new_ord = pos.pop("pending_new_order")
                 self.active_position = None
-                logger.info(f"🚀 [接力開倉] 最終平倉結算完成，送出等待中的 {new_ord['direction']} 新倉")
-                # TODO: 真實環境若平倉確認延遲，建議在此用最新價格(current_price)再檢查一次是否跳空超過 300 點
-                self._place_simulated_2stage_order(
-                    new_ord['direction'], new_ord['entry_price'], new_ord['sl_price'],
-                    new_ord['tp1_price'], signal_level=new_ord['signal_level'],
-                    lots=new_ord['lots'], sl2_price=new_ord.get('sl2_price')
-                )
-            elif stage_type == 'FINAL' or (stage_type == 'REVERSE' and 'pending_reverse_order' not in pos):
+                self._dispatch_queued_order(new_ord, "接力開倉")
+            else:
                 self.active_position = None
 
+    def _dispatch_queued_order(
+        self, ord_info: Dict[str, Any], label: str, default_lots: int = 2, default_level: int = 1
+    ) -> None:
+        """在送出接力或反手新倉前檢查最新價格與 300 點跳空保護。"""
+        latest_p = self._latest_price()
+        if latest_p is not None and abs(latest_p - ord_info["entry_price"]) > 300:
+            skip_msg = (
+                f"⏸️ [{label}跳空取消] 最新價 {latest_p:.1f} 距離進場價 {ord_info['entry_price']:.1f} "
+                f"超過 300 點，放棄本次{label}。"
+            )
+            logger.warning(skip_msg)
+            send_telegram_notification(skip_msg, chat_id=TELEGRAM_SETTLEMENT_CHAT_ID)
+            return
+
+        lots = int(ord_info.get("lots", default_lots))
+        sig_lvl = int(ord_info.get("signal_level", default_level))
+        logger.info(f"🚀 [{label}] 平倉結算完成，送出 {ord_info['direction']} {lots} 口新倉")
+        self._place_simulated_2stage_order(
+            ord_info["direction"],
+            ord_info["entry_price"],
+            ord_info["sl_price"],
+            ord_info["tp1_price"],
+            signal_level=sig_lvl,
+            lots=lots,
+            sl2_price=ord_info.get("sl2_price"),
+            tp2_price=ord_info.get("tp2_price"),
+            current_price=latest_p,
+        )
+
     def _run_mock(self):
-        """模擬實時監控"""
+        """模擬實時監控。"""
         logger.info(f"{C_CYAN}啟動模擬實時監控 (1M K線加速為每 10 秒一根)...{C_RESET}")
         logger.info(f"{C_YELLOW}開始接收模擬報價，按下 Ctrl+C 結束監控。{C_RESET}")
         logger.info("=" * 70)
-        
-        last_price = self.history_1m[-1]['close'] if self.history_1m else 20000.0
-        
-        try:
-            while True:
-                # 模擬 Tick 更新 (每 2 秒一次)
-                dt = datetime.datetime.now()
-                # 隨機產生 Tick 價格
-                tick_change = np.random.normal(0, 2.0)
-                price = round(last_price + tick_change, 1)
-                vol = np.random.randint(10, 50)
-                
-                self._process_new_tick(price, vol, dt)
-                
-                last_price = price
-                time.sleep(2)
-                
-        except KeyboardInterrupt:
-            logger.info(f"模擬監控已手動終止。")
+
+        with self._lock:
+            last_price = self.history_1m[-1]["close"] if self.history_1m else 20000.0
+
+        while True:
+            dt = datetime.datetime.now()
+            tick_change = np.random.normal(0, 2.0)
+            price = round(last_price + tick_change, 1)
+            vol = int(np.random.randint(10, 50))
+            self._process_new_tick(price, vol, dt)
+            last_price = price
+            time.sleep(2)
 
     def _process_new_tick(self, price: float, vol: int, dt: Any):
-        """處理傳入的即時報價並合建成 K 線"""
-        # 確保 dt 統一轉為 datetime 物件
+        """處理即時報價並合建成 1M K 線；shioaji 模式正規化為整分 bar-START。"""
         if isinstance(dt, str):
             dt = pd.to_datetime(dt).to_pydatetime()
-        elif hasattr(dt, 'to_pydatetime'):
+        elif hasattr(dt, "to_pydatetime"):
             dt = dt.to_pydatetime()
         elif not isinstance(dt, datetime.datetime):
             dt = datetime.datetime.now()
-            
-        # 去除時區屬性以利安全計算時間差
+
         if dt.tzinfo is not None:
             dt = dt.replace(tzinfo=None)
 
-        # 處理輕量級的 mock 限價單撮合
-        if self.mode == "mock" and getattr(self, 'mock_pending_order', None) is not None:
-            o = self.mock_pending_order
-            if (o['direction'] == 'LONG' and price <= o['entry_price']) or \
-               (o['direction'] == 'SHORT' and price >= o['entry_price']):
-                self.active_position = o
-                self.mock_pending_order = None
-                logger.info(f"✅ [Mock Limit] 限價單已觸發成交: {o['direction']} @ {o['entry_price']}")
+        with self._lock:
+            # 模擬模式下的限價掛單撮合
+            if self.mode == "mock" and self.pending_entry_order is not None:
+                o = self.pending_entry_order
+                if (o["direction"] == "LONG" and price <= o["entry_price"]) or (
+                    o["direction"] == "SHORT" and price >= o["entry_price"]
+                ):
+                    fill_p = float(o["entry_price"])
+                    self._activate_pending_entry_on_deal(fill_p, int(o["lots"]), None)
+                    pos = self.active_position
+                    if pos is not None:
+                        self._send_open_report_if_needed(pos, fill_p)
+                    logger.info(f"✅ [Mock Limit] 限價單已觸發成交: {o['direction']} @ {fill_p}")
 
-        # 供主迴圈健康檢查使用：只要有進到這裡就代表確實收到報價
-        self.last_tick_time = datetime.datetime.now()
+            self.last_tick_time = datetime.datetime.now()
 
-        # 過濾非交易時段的盤後試撮報價 (13:45 ~ 14:59:59 與 05:00 ~ 08:44:59)
-        t = dt.time()
-        if (datetime.time(13, 45) <= t < datetime.time(15, 0)) or (datetime.time(5, 0) <= t < datetime.time(8, 45)):
-            # 盤後試撮期間不處理任何 tick，避免錯誤觸發訊號或平倉
-            return
+            # 休市與盤後試撮時段 (13:45-15:00, 05:00-08:45)：強制將前盤殘留 K 棒歸檔後離開
+            if self._is_off_hours(dt):
+                if self.current_bar_1m is not None:
+                    self._flush_current_bar_on_session_close(dt, allow_isq=True)
+                return
 
-        # [FIX] 防止斷線重連或延遲補送時，收到「時間戳早於目前這根K棒起始時間」的
-        # 亂序 tick。若不擋掉，append 進 history_1m 後 ts 不再單調遞增，
-        # 之後 _analyze_and_print_state() 裡的 df_1m.resample(on='ts') 會直接
-        # 拋出 ValueError（而這個例外目前只在 on_tick 內被記錄、不會讓程式當掉，
-        # 但該筆之後的分析會整個失敗）。
-        if self.current_bar_1m is not None and dt < self.current_bar_1m['ts']:
-            logger.warning(f"⚠️ 收到時間倒退的 tick（{dt.strftime('%H:%M:%S.%f')} 早於目前 K 線 {self.current_bar_1m['ts'].strftime('%H:%M:%S.%f')}），已略過。")
-            return
+            time_step = 10 if self.mode == "mock" else 60
+            bar_ts = dt.replace(second=0, microsecond=0) if time_step == 60 else dt
 
-        # 模擬模式下，1M K 線加速為 10 秒
-        time_step = 10 if self.mode == "mock" else 60
-        
-        # 判定是否需要換新的一根 K 線
-        if self.current_bar_1m is None:
-            self.current_bar_1m = {
-                'ts': dt,
-                'open': price,
-                'high': price,
-                'low': price,
-                'close': price,
-                'volume': vol
-            }
-            logger.info(f"⚡ [開始新 K 線] {dt.strftime('%H:%M:%S')} | 成交價: {C_BOLD}{price}{C_RESET} | 量: {vol}")
-        else:
-            cb = self.current_bar_1m
-            # 檢查時間差是否達到一個 K 線週期 (60秒或分鐘換棒)
-            time_diff = (dt - cb['ts']).total_seconds()
-            
-            # 若已經跨到新的一分鐘 (例如 19:32 跨到 19:33) 或滿 60 秒
-            is_new_minute = (dt.minute != cb['ts'].minute) or (time_diff >= time_step)
-            
-            if not is_new_minute:
-                # 更新當前 K 線
-                cb['high'] = max(cb['high'], price)
-                cb['low'] = min(cb['low'], price)
-                cb['close'] = price
-                cb['volume'] += vol
-                # 印出即時報價滾動 log
-                ts_str = dt.strftime('%H:%M:%S')
-                print(f"\r⚡ [即時報價] {ts_str} | 現價: {price:.1f} | 單量: {vol} | K線 (高:{cb['high']:.1f} 低:{cb['low']:.1f})", end="", flush=True)
-            else:
-                print("\n") # 換行
-                # 將當前 K 線歸檔到歷史中
-                self.history_1m.append(cb)
-                if len(self.history_1m) > 2000:
-                    self.history_1m.pop(0)
-                
-                # 開啟新的一根 K 線
-                self.current_bar_1m = {
-                    'ts': dt,
-                    'open': price,
-                    'high': price,
-                    'low': price,
-                    'close': price,
-                    'volume': vol
-                }
-                
-                # 換棒時，進行最新 SMC 特徵檢測並輸出螢幕與 Telegram！
-                self._analyze_and_print_state()
-
-    def _analyze_and_print_state(self, trigger_actions: bool = True):
-        """對當前歷史 K 線數據進行 SMC 特徵辨識，並精美輸出
-
-        Args:
-            trigger_actions: 是否允許本次分析觸發持倉結算、Telegram 訊號通知與模擬下單。
-                訂閱成功後、尚未收到任何真實 tick 前的「初始結構運算」應傳入 False，
-                因為那時 history_1m 只有啟動時載入的舊快取資料，不該被當成即時訊號來源。
-        """
-        df_1m = pd.DataFrame(self.history_1m)
-        
-        rule = '50s' if self.mode == "mock" else '5min'
-        df_5m = df_1m.resample(rule, on='ts').agg({
-            'open': 'first',
-            'high': 'max',
-            'low': 'min',
-            'close': 'last',
-            'volume': 'sum'
-        }).dropna().reset_index()
-
-        # 特徵檢測
-        df_5m_proc = self.detector.process_5m_structure(df_5m)
-        df_1m_proc = self.detector.process_1m_signals(df_1m, df_5m_proc)
-
-        # 取得最後一根 K 線的狀態與指標
-        last_bar = df_1m_proc.iloc[-1]
-        ts_str = last_bar['ts'].strftime('%H:%M:%S')
-        price = last_bar['close']
-        trend_5m = last_bar['trend_5m']
-
-        # 即時追蹤持倉是否平倉並發送 Telegram 戰報（初始運算不觸發）
-        if trigger_actions:
-            self._check_position_settlement(last_bar)
-
-        # 檢測是否有特殊信號
-        has_signal = False
-        signal_level = 0  # 1=Sweep, 2=MSS, 3=CISD（★ 星級）
-        signal_tg_name = ""
-        signal_str = f"{C_BOLD}無特殊信號{C_RESET}"
-        
-        if last_bar['sweep_low']:
-            signal_str = f"{C_GREEN}{C_BOLD}★ [流動性掠奪] Sweep Low 形成！(買方防守){C_RESET}"
-            signal_tg_name = "★ [流動性掠奪] Sweep Low 形成 (多頭訊號)！"
-            has_signal = True
-            signal_level = 1
-        elif last_bar['sweep_high']:
-            signal_str = f"{C_RED}{C_BOLD}★ [流動性掠奪] Sweep High 形成！(賣方防守){C_RESET}"
-            signal_tg_name = "★ [流動性掠奪] Sweep High 形成 (空頭訊號)！"
-            has_signal = True
-            signal_level = 1
-        elif last_bar['mss_bullish']:
-            signal_str = f"{C_GREEN}{C_BOLD}★★ [結構轉換] MSS Bullish 確立！趨勢轉多{C_RESET}"
-            signal_tg_name = "★★ [結構轉換] MSS Bullish 確立 (多頭訊號)！"
-            has_signal = True
-            signal_level = 2
-        elif last_bar['mss_bearish']:
-            signal_str = f"{C_RED}{C_BOLD}★★ [結構轉換] MSS Bearish 確立！趨勢轉空{C_RESET}"
-            signal_tg_name = "★★ [結構轉換] MSS Bearish 確立 (空頭訊號)！"
-            has_signal = True
-            signal_level = 2
-        elif last_bar['cisd_bullish']:
-            signal_str = f"{C_GREEN}{C_BOLD}★★★ [價格交付改變] CISD Bullish 爆量突破對立 OB！{C_RESET}"
-            signal_tg_name = "★★★ [價格交付改變] CISD Bullish 爆量突破 (多頭訊號)！"
-            has_signal = True
-            signal_level = 3
-        elif last_bar['cisd_bearish']:
-            signal_str = f"{C_RED}{C_BOLD}★★★ [價格交付改變] CISD Bearish 爆量跌破對立 OB！{C_RESET}"
-            signal_tg_name = "★★★ [價格交付改變] CISD Bearish 爆量跌破 (空頭訊號)！"
-            has_signal = True
-            signal_level = 3
-
-        # 取得當前 OB / FVG 區間
-        bull_ob = f"[{last_bar['bullish_ob_low']} - {last_bar['bullish_ob_high']}]" if not np.isnan(last_bar['bullish_ob_low']) else "無"
-        bear_ob = f"[{last_bar['bearish_ob_low']} - {last_bar['bearish_ob_high']}]" if not np.isnan(last_bar['bearish_ob_low']) else "無"
-        
-        bull_fvg = f"[{last_bar['bullish_fvg_low']} - {last_bar['bullish_fvg_high']}]" if not np.isnan(last_bar['bullish_fvg_low']) else "無"
-        bear_fvg = f"[{last_bar['bearish_fvg_low']} - {last_bar['bearish_fvg_high']}]" if not np.isnan(last_bar['bearish_fvg_low']) else "無"
-
-        # 輸出格式
-        trend_color = C_GREEN if trend_5m == "BULLISH" else (C_RED if trend_5m == "BEARISH" else C_RESET)
-        
-        logger.info(f"[{ts_str}] 價格: {C_BOLD}{price}{C_RESET} | 大結構趨勢 (5M): {trend_color}{C_BOLD}{trend_5m}{C_RESET}")
-        logger.info(f"       即時信號 : {signal_str}")
-        logger.info(f"       多頭 OB  : {C_GREEN}{bull_ob}{C_RESET} | 空頭 OB  : {C_RED}{bear_ob}{C_RESET}")
-        logger.info(f"       多頭 FVG : {C_GREEN}{bull_fvg}{C_RESET} | 空頭 FVG : {C_RED}{bear_fvg}{C_RESET}")
-        logger.info("-" * 70)
-
-        # 發送 Telegram 通知（初始運算只印出結構狀態，不觸發通知/下單）
-        if has_signal and not trigger_actions:
-            logger.info(f"       （初始結構運算偵測到訊號條件，但因使用舊快取資料，已略過通知與下單）")
-
-        if has_signal and trigger_actions:
-            dt_str = last_bar['ts'].strftime('%Y-%m-%d %H:%M:%S')
-            # Position management continues all day, but new exposure must match
-            # the documented 09:00–11:00 strategy window.
-            bar_time = last_bar['ts'].time()
-            bar_sec = bar_time.hour * 3600 + bar_time.minute * 60 + bar_time.second
-            if self.time_filter and not (self.entry_start_sec <= bar_sec <= self.entry_end_sec):
-                logger.info(
-                    f"       🚫 [訊號過濾] 非進場時段 ({ENTRY_WINDOW_START}-{ENTRY_WINDOW_END})，略過新開倉/加碼"
+            if self.current_bar_1m is not None and bar_ts < self.current_bar_1m["ts"]:
+                logger.warning(
+                    f"⚠️ 收到時間倒退的 tick（{dt.strftime('%H:%M:%S.%f')} 早於目前 K 線 "
+                    f"{self.current_bar_1m['ts'].strftime('%H:%M:%S.%f')}），已略過。"
                 )
                 return
-            
-            # 動態計算交易建議與進場、停損、二階段停利價格
-            is_bullish_signal = "bullish" in signal_tg_name.lower() or "sweep low" in signal_tg_name.lower() or "mss bullish" in signal_tg_name.lower() or "cisd bullish" in signal_tg_name.lower()
-            is_bearish_signal = "bearish" in signal_tg_name.lower() or "sweep high" in signal_tg_name.lower() or "mss bearish" in signal_tg_name.lower() or "cisd bearish" in signal_tg_name.lower()
-            
-            # 檢查過濾條件 (0.9x ATR 波動濾網)
-            is_volatile = last_bar.get('is_volatile', True)
 
-            # [FIX] 補上 backtester.py 裡本來就有、但 monitor.py 從第一版就漏掉的
-            # 「5M 大趨勢對齊」關卡：多頭訊號（含1★ Sweep Low）只有在 trend_5m=="BULLISH"
-            # 時才成立；空頭訊號只有在 trend_5m=="BEARISH" 時才成立。trend_5m=="NONE"
-            # 時兩邊都不成立。這是 backtester.py 第121~125行、171~175行的邏輯，
-            # 原本只用來顯示、從未真的擋過任何訊號執行。
-            is_trend_aligned_bull = (trend_5m == "BULLISH")
-            is_trend_aligned_bear = (trend_5m == "BEARISH")
-
-            if is_volatile:
-                if is_bullish_signal and not is_trend_aligned_bull:
-                    logger.info(f"       🚫 [訊號過濾] 5M大趨勢未對齊 (trend_5m={trend_5m})，多頭訊號略過")
-                    sh_val = last_bar.get('confirmed_swing_high', 'N/A')
-                    br_val = last_bar.get('active_break_level', 'N/A')
-                    logger.info(f"       💡 5M 轉多臨界點 (需突破前高): {sh_val} | 轉 None (漲破起跌頸線): {br_val}")
-                elif is_bearish_signal and not is_trend_aligned_bear:
-                    logger.info(f"       🚫 [訊號過濾] 5M大趨勢未對齊 (trend_5m={trend_5m})，空頭訊號略過")
-                    sl_val = last_bar.get('confirmed_swing_low', 'N/A')
-                    br_val = last_bar.get('active_break_level', 'N/A')
-                    logger.info(f"       💡 5M 轉空臨界點 (需跌破前低): {sl_val} | 轉 None (跌破突破頸線): {br_val}")
-                elif is_bullish_signal:
-                    entry_price = price  # Combo #11: OB未失效即刻市價敲進
-                    ob_low = last_bar['bullish_ob_low']
-                    conf_sl = last_bar['leg_low_1m']
-                    sl1_price, sl2_price = np.nan, np.nan
-                    
-                    if not np.isnan(ob_low):
-                        sl1_price = ob_low
-                        if not np.isnan(conf_sl) and conf_sl < ob_low:
-                            sl2_price = conf_sl
-                    elif not np.isnan(conf_sl):
-                        sl1_price = conf_sl
-                    else:
-                        sl1_price = last_bar['low'] - 15.0
-                    
-                    if not np.isnan(entry_price) and not np.isnan(sl1_price) and price > sl1_price:
-                        sl_points = entry_price - sl1_price
-                        if sl_points <= 5.0:
-                            sl1_price = entry_price - 20.0
-                            sl_points = 20.0
-                            
-                        if sl_points > MAX_SL_POINTS:
-                            sl1_price = entry_price - MAX_SL_POINTS
-                            sl_points = MAX_SL_POINTS
-                            sl2_price = np.nan # 放棄 SL2，因為 SL1 已經觸及最大停損極限
-                        
-                        # TP1 @ 3.0x RR (基於 SL1 距離計算)
-                        tp1_price = entry_price + sl_points * 3.0
-                        
-                        logger.signal(f"訊號觸發，發送 Telegram 即時監控通知 (ID: {TELEGRAM_SIGNAL_CHAT_ID}): {signal_tg_name}")
-                        self._handle_signal_action("LONG", signal_level, signal_tg_name, entry_price, sl1_price, tp1_price, price, dt_str, trend_5m, sl2_price)
-                    else:
-                        logger.info(f"       🚫 [訊號過濾] 多頭條件不足: entry_price={entry_price}, sl1_price={sl1_price}, 現價={price} (現價需大於SL)")
-                        
-                elif is_bearish_signal:
-                    entry_price = price  # Combo #11: OB未失效即刻市價敲進
-                    ob_high = last_bar['bearish_ob_high']
-                    conf_sh = last_bar['leg_high_1m']
-                    sl1_price, sl2_price = np.nan, np.nan
-                    
-                    if not np.isnan(ob_high):
-                        sl1_price = ob_high
-                        if not np.isnan(conf_sh) and conf_sh > ob_high:
-                            sl2_price = conf_sh
-                    elif not np.isnan(conf_sh):
-                        sl1_price = conf_sh
-                    else:
-                        sl1_price = last_bar['high'] + 15.0
-                    
-                    if not np.isnan(entry_price) and not np.isnan(sl1_price) and price < sl1_price:
-                        sl_points = sl1_price - entry_price
-                        if sl_points <= 5.0:
-                            sl1_price = entry_price + 20.0
-                            sl_points = 20.0
-                            
-                        if sl_points > MAX_SL_POINTS:
-                            sl1_price = entry_price + MAX_SL_POINTS
-                            sl_points = MAX_SL_POINTS
-                            sl2_price = np.nan # 放棄 SL2，因為 SL1 已經觸及最大停損極限
-                        
-                        # TP1 @ 3.0x RR 
-                        tp1_price = entry_price - sl_points * 3.0
-                        
-                        logger.signal(f"訊號觸發，發送 Telegram 即時監控通知 (ID: {TELEGRAM_SIGNAL_CHAT_ID}): {signal_tg_name}")
-                        self._handle_signal_action("SHORT", signal_level, signal_tg_name, entry_price, sl1_price, tp1_price, price, dt_str, trend_5m, sl2_price)
-                    else:
-                        logger.info(f"       🚫 [訊號過濾] 空頭條件不足: entry_price={entry_price}, sl1_price={sl1_price}, 現價={price} (現價需小於SL)")
-            else:
-                logger.info(f"       🚫 [訊號過濾] 波動率不足 (is_volatile=False)，略過本次訊號")
-
-    def _handle_signal_action(self, direction: str, signal_level: int, signal_tg_name: str,
-                               entry_price: float, sl_price: float, tp1_price: float,
-                               price: float, dt_str: str, trend_5m: str, sl2_price: float = None):
-        """
-        依「目前持倉狀態」與「新訊號星級」決定動作：
-        - 沒有持倉：正常開新倉（2 口 / 2 階段停利，維持原邏輯）
-        - 已有持倉，且持倉是 1★ 訊號開的、本次新訊號是 2★：允許覆蓋
-            - 同方向：加碼 1 口，套用新訊號的 SL/TP1
-            - 反方向：先以目前市價強制平倉，再反向開 1 口新倉
-        - 其他所有情況（含 3★ 想蓋 1★、任何訊號想蓋 2★/3★ 持倉）：
-          已持倉就不開新倉，Telegram 顯示「已持倉不開新倉」
-        """
-        pos = self.active_position
-        p_int = int(round(price))
-        e_int = int(round(entry_price))
-        sl_int = int(round(sl_price))
-        tp_int = int(round(tp1_price))
-        dir_label = "多單市價買" if direction == "LONG" else "空單市價賣"
-
-        # 1. 無論如何，所有觸發的訊號都要純粹地推播到「訊號來源地」(SIGNAL_CHAT_ID)
-        pure_signal_text = (
-            f"觸發時間：{dt_str}\n"
-            f"最新價格：{p_int}\n"
-            f"大結構趨勢 (5M)：{trend_5m}\n"
-            f"🚨 訊號類型：{signal_tg_name}\n"
-        )
-        if sl2_price is not None and not np.isnan(sl2_price):
-            pure_signal_text += f"💡 {dir_label}：{e_int} | SL1：{sl_int} | SL2：{int(round(sl2_price))} | TP：{tp_int}"
-        else:
-            pure_signal_text += f"💡 {dir_label}：{e_int} | SL：{sl_int}  | TP：{tp_int}"
-        send_telegram_notification(pure_signal_text, chat_id=TELEGRAM_SIGNAL_CHAT_ID)
-
-        is_closing = False
-        if pos and 'pending_close' in pos:
-            if pos['pending_close']['stage_type'] in ['SL', 'FINAL', 'REVERSE']:
-                is_closing = True
-
-        if pos is None or is_closing:
-            # 保護機制：若現價距離掛單價太遠（例如跳空造成），為避免 Shioaji 模擬交易所 bug（會直接以市價異常成交），略過下單
-            if abs(price - entry_price) > 300:
-                skip_msg = f"⏸️ [極端跳空過濾] 現價 {p_int} 距離理論邊界過遠（>300點），略過本次下單。"
-                logger.info(skip_msg)
-                send_telegram_notification(skip_msg, chat_id=TELEGRAM_SETTLEMENT_CHAT_ID)
-                return
-                
-            if is_closing:
-                # 舊單正在平倉中，為了避免 Race Condition，把新單放入等待列
-                pos['pending_new_order'] = {
-                    'direction': direction,
-                    'entry_price': entry_price,
-                    'sl_price': sl_price,
-                    'tp1_price': tp1_price,
-                    'signal_level': signal_level,
-                    'sl2_price': sl2_price,
-                    'lots': 2
+            if self.current_bar_1m is None:
+                self.current_bar_1m = {
+                    "ts": bar_ts,
+                    "open": price,
+                    "high": price,
+                    "low": price,
+                    "close": price,
+                    "volume": vol,
                 }
-                logger.info(f"🔄 [排隊進場] 舊倉正在平倉中，已將 {signal_level}★ {direction} 新訊號加入等待列，待平倉完成後自動進場。")
+                logger.info(f"⚡ [開始新 K 線] {bar_ts.strftime('%H:%M:%S')} | 成交價: {C_BOLD}{price}{C_RESET} | 量: {vol}")
             else:
-                # 目前無持倉，正常開新倉
-                self._place_simulated_2stage_order(direction, entry_price, sl_price, tp1_price, signal_level=signal_level, lots=2, sl2_price=sl2_price)
-            return
+                cb = self.current_bar_1m
+                if time_step == 60:
+                    is_new_bar = bar_ts != cb["ts"]
+                else:
+                    time_diff = (dt - cb["ts"]).total_seconds()
+                    is_new_bar = (dt.minute != cb["ts"].minute) or (time_diff >= time_step)
 
-        # 已有持倉：允許 2★ 以上之強訊號強制覆蓋（同向加碼，反向結算後新開）
-        if signal_level >= 2:
-            # [FIX] is_closing 只涵蓋「即將變成空手」的全額平倉；TP1/SL1 這種部分平倉
-            # 還在等成交回報時，若這裡放行加碼/反手，會跟正在處理中的部分平倉單搶
-            # 同一份 pos['lots'] 去改——平倉單當初送出的口數是照舊的 lots 算的，
-            # 加碼在它成交前把 lots 改掉，回報回來時 remaining_lots 的算法就會對不上。
-            # 這裡不排隊（部分平倉不會讓部位變空手，沒有「排隊等接力」的需要），
-            # 單純略過這次覆蓋，等這筆部分平倉的回報處理完、pending_close 清空後，
-            # 下一次訊號自然就能正常走加碼/反手。
-            if 'pending_close' in pos:
-                logger.info(f"⏸️ 持倉正在部分平倉中（{pos['pending_close']['stage_type']}，等待成交回報），偵測到 {signal_level}★ 新訊號但略過覆蓋，避免跟正在處理的部分平倉單口數對不上。")
+                if not is_new_bar:
+                    cb["high"] = max(cb["high"], price)
+                    cb["low"] = min(cb["low"], price)
+                    cb["close"] = price
+                    cb["volume"] += vol
+                    ts_str = dt.strftime("%H:%M:%S")
+                    print(
+                        f"\r⚡ [即時報價] {ts_str} | 現價: {price:.1f} | 單量: {vol} | K線 (高:{cb['high']:.1f} 低:{cb['low']:.1f})",
+                        end="",
+                        flush=True,
+                    )
+                else:
+                    print("\n")
+                    self._merge_bars_into_history([cb])
+                    self.current_bar_1m = {
+                        "ts": bar_ts,
+                        "open": price,
+                        "high": price,
+                        "low": price,
+                        "close": price,
+                        "volume": vol,
+                    }
+                    self._analyze_and_print_state()
+
+    def _cancel_pending_entry_order(self, reason: str) -> None:
+        """撤銷尚未成交之限價掛單（shioaji 模式下同步呼叫 api.cancel_order）。"""
+        pending = self.pending_entry_order
+        if pending is None:
+            return
+        if self.mode == "shioaji" and self.api is not None and pending.get("trade") is not None:
+            try:
+                self.api.cancel_order(pending["trade"])
+            except Exception as e:
+                logger.warning(f"撤銷限價單失敗 ({reason}): {e}")
+        logger.info(f"🗑️ [撤銷限價單] {pending['direction']} @ {pending['entry_price']:.1f} | 原因: {reason}")
+        self.pending_entry_order = None
+        self.mock_pending_order = None
+
+    def _analyze_and_print_state(self, trigger_actions: bool = True):
+        """對當前歷史 K 線數據進行 SMC 特徵辨識，並對齊 Backtester 執行訊號與風控管理。"""
+        with self._lock:
+            if not self.history_1m:
                 return
-            if direction == pos['direction']:
-                self._add_on_position(direction, signal_tg_name, entry_price, sl_price, tp1_price, dt_str, sl2_price)
-            else:
-                self._reverse_position(direction, signal_tg_name, entry_price, sl_price, tp1_price, dt_str, price, sl2_price)
-            return
+            df_1m = pd.DataFrame(self.history_1m)
 
-        # 其他所有情況：已持倉就不開新倉
-        logger.info(f"⏸️ 已持倉中（{pos['direction']}／{pos.get('signal_level', '?')}★開倉），偵測到 {signal_level}★ 新訊號但不符合覆蓋條件，略過本次訊號。")
-        skip_text = (
-            f"觸發時間：{dt_str}\n"
-            f"最新價格：{p_int}\n"
-            f"🚨 訊號類型：{signal_tg_name}\n"
-            f"⏸️ 已持倉不開新倉"
-        )
-        send_telegram_notification(skip_text, chat_id=TELEGRAM_SETTLEMENT_CHAT_ID)
-
-    def _add_on_position(self, direction: str, signal_tg_name: str, entry_price: float,
-                          sl_price: float, tp1_price: float, dt_str: str, sl2_price: float = None):
-        """2★ 訊號同方向覆蓋 1★ 持倉：加碼 1 口，套用新訊號的 SL/TP1。"""
-        pos = self.active_position
-        add_lots = 1
-
-        was_stage2 = pos.get('stage') == 2
-        if was_stage2:
-            old_lots = pos.get('remaining_lots', pos.get('lots', 2))
-        else:
-            old_lots = pos.get('lots', 2)
-
-        if old_lots + add_lots > MAX_POSITION_LOTS:
-            logger.info(
-                f"⏸️ [加碼上限] 目前 {old_lots} 口，達到最多 {MAX_POSITION_LOTS} 口，略過本次加碼訊號。"
+            rule = "50s" if self.mode == "mock" else "5min"
+            df_5m = (
+                df_1m.resample(rule, on="ts")
+                .agg({
+                    "open": "first",
+                    "high": "max",
+                    "low": "min",
+                    "close": "last",
+                    "volume": "sum",
+                })
+                .dropna()
+                .reset_index()
             )
+
+            df_5m_proc = self.detector.process_5m_structure(df_5m)
+            df_1m_proc = self.detector.process_1m_signals(df_1m, df_5m_proc)
+
+            last_bar = df_1m_proc.iloc[-1]
+            ts_str = last_bar["ts"].strftime("%H:%M:%S")
+            price = float(last_bar["close"])
+            trend_5m = last_bar["trend_5m"]
+
+            bar_time = last_bar["ts"].time()
+            bar_sec = bar_time.hour * 3600 + bar_time.minute * 60 + bar_time.second
+
+            # K 棒收盤推進未成交限價掛單之計數與逾時/ISQ撤單
+            if trigger_actions and self.pending_entry_order is not None:
+                self.pending_entry_order["bars_pending"] = self.pending_entry_order.get("bars_pending", 0) + 1
+                if self.isq_mode and (self.isq_start_sec <= bar_sec <= self.isq_end_sec):
+                    self._cancel_pending_entry_order("進入當沖強平時段")
+                elif self.pending_entry_order["bars_pending"] > self.max_pending_bars:
+                    self._cancel_pending_entry_order(f"超過 {self.max_pending_bars} 根 K 棒未成交")
+
+            if trigger_actions:
+                self._check_position_settlement(last_bar)
+
+            # 星等優先序對齊 Backtester：3★ CISD > 2★ MSS > 1★ Sweep
+            has_signal = False
+            signal_level = 0
+            signal_direction: Optional[str] = None
+            signal_tg_name = ""
+            signal_str = f"{C_BOLD}無特殊信號{C_RESET}"
+
+            if last_bar["cisd_bullish"]:
+                signal_str = f"{C_GREEN}{C_BOLD}★★★ [價格交付改變] CISD Bullish 爆量突破對立 OB！{C_RESET}"
+                signal_tg_name = "★★★ [價格交付改變] CISD Bullish 爆量突破 (多頭訊號)！"
+                has_signal, signal_level, signal_direction = True, 3, "LONG"
+            elif last_bar["cisd_bearish"]:
+                signal_str = f"{C_RED}{C_BOLD}★★★ [價格交付改變] CISD Bearish 爆量跌破對立 OB！{C_RESET}"
+                signal_tg_name = "★★★ [價格交付改變] CISD Bearish 爆量跌破 (空頭訊號)！"
+                has_signal, signal_level, signal_direction = True, 3, "SHORT"
+            elif last_bar["mss_bullish"]:
+                signal_str = f"{C_GREEN}{C_BOLD}★★ [結構轉換] MSS Bullish 確立！趨勢轉多{C_RESET}"
+                signal_tg_name = "★★ [結構轉換] MSS Bullish 確立 (多頭訊號)！"
+                has_signal, signal_level, signal_direction = True, 2, "LONG"
+            elif last_bar["mss_bearish"]:
+                signal_str = f"{C_RED}{C_BOLD}★★ [結構轉換] MSS Bearish 確立！趨勢轉空{C_RESET}"
+                signal_tg_name = "★★ [結構轉換] MSS Bearish 確立 (空頭訊號)！"
+                has_signal, signal_level, signal_direction = True, 2, "SHORT"
+            elif last_bar["sweep_low"]:
+                signal_str = f"{C_GREEN}{C_BOLD}★ [流動性掠奪] Sweep Low 形成！(買方防守){C_RESET}"
+                signal_tg_name = "★ [流動性掠奪] Sweep Low 形成 (多頭訊號)！"
+                has_signal, signal_level, signal_direction = True, 1, "LONG"
+            elif last_bar["sweep_high"]:
+                signal_str = f"{C_RED}{C_BOLD}★ [流動性掠奪] Sweep High 形成！(賣方防守){C_RESET}"
+                signal_tg_name = "★ [流動性掠奪] Sweep High 形成 (空頭訊號)！"
+                has_signal, signal_level, signal_direction = True, 1, "SHORT"
+
+            bull_ob = (
+                f"[{last_bar['bullish_ob_low']} - {last_bar['bullish_ob_high']}]"
+                if not np.isnan(last_bar["bullish_ob_low"])
+                else "無"
+            )
+            bear_ob = (
+                f"[{last_bar['bearish_ob_low']} - {last_bar['bearish_ob_high']}]"
+                if not np.isnan(last_bar["bearish_ob_low"])
+                else "無"
+            )
+            bull_fvg = (
+                f"[{last_bar['bullish_fvg_low']} - {last_bar['bullish_fvg_high']}]"
+                if not np.isnan(last_bar["bullish_fvg_low"])
+                else "無"
+            )
+            bear_fvg = (
+                f"[{last_bar['bearish_fvg_low']} - {last_bar['bearish_fvg_high']}]"
+                if not np.isnan(last_bar["bearish_fvg_low"])
+                else "無"
+            )
+
+            trend_color = C_GREEN if trend_5m == "BULLISH" else (C_RED if trend_5m == "BEARISH" else C_RESET)
+            logger.info(f"[{ts_str}] 價格: {C_BOLD}{price}{C_RESET} | 大結構趨勢 (5M): {trend_color}{C_BOLD}{trend_5m}{C_RESET}")
+            logger.info(f"       即時信號 : {signal_str}")
+            logger.info(f"       多頭 OB  : {C_GREEN}{bull_ob}{C_RESET} | 空頭 OB  : {C_RED}{bear_ob}{C_RESET}")
+            logger.info(f"       多頭 FVG : {C_GREEN}{bull_fvg}{C_RESET} | 空頭 FVG : {C_RED}{bear_fvg}{C_RESET}")
+            logger.info("-" * 70)
+
+            if has_signal and not trigger_actions:
+                logger.info("       （初始結構運算偵測到訊號條件，但因使用舊快取資料，已略過通知與下單）")
+                return
+
+            if not (has_signal and trigger_actions):
+                return
+
+            # 當沖強平期間禁止新開倉與加碼
+            if self.isq_mode and (self.isq_start_sec <= bar_sec <= self.isq_end_sec):
+                logger.info(f"       🚫 [訊號過濾] 當沖強平時段 ({INTRADAY_EXIT_START}-{INTRADAY_EXIT_END})，略過開倉")
+                return
+
+            if self.time_filter and not (self.entry_start_sec <= bar_sec <= self.entry_end_sec):
+                logger.info(f"       🚫 [訊號過濾] 非進場時段 ({ENTRY_WINDOW_START}-{ENTRY_WINDOW_END})，略過新開倉/加碼")
+                return
+
+            is_volatile = bool(last_bar.get("is_volatile", True))
+            if not is_volatile:
+                logger.info("       🚫 [訊號過濾] 波動率不足 (is_volatile=False)，略過本次訊號")
+                return
+
+            is_bullish_signal = signal_direction == "LONG"
+            is_bearish_signal = signal_direction == "SHORT"
+
+            if is_bullish_signal and trend_5m != "BULLISH":
+                logger.info(f"       🚫 [訊號過濾] 5M大趨勢未對齊 (trend_5m={trend_5m})，多頭訊號略過")
+                return
+            if is_bearish_signal and trend_5m != "BEARISH":
+                logger.info(f"       🚫 [訊號過濾] 5M大趨勢未對齊 (trend_5m={trend_5m})，空頭訊號略過")
+                return
+
+            # 對手方向掛單撤銷（對齊 Backtester._process_runner_and_reverse）
+            if self.pending_entry_order is not None and self.pending_entry_order["direction"] != signal_direction:
+                self._cancel_pending_entry_order("出現反向 5M 對齊訊號")
+
+            # 最低進場訊號星級過濾（僅針對新進場／加碼，不影響平倉或反向出場）
+            if signal_level < self.min_signal_level:
+                logger.info(
+                    f"       🚫 [訊號過濾] 訊號星級 ({signal_level}★) 低於門檻 min_signal_level={self.min_signal_level}★，略過新開倉/加碼"
+                )
+                return
+
+            dt_str = last_bar["ts"].strftime("%Y-%m-%d %H:%M:%S")
+            if is_bullish_signal:
+                ob_low = last_bar["bullish_ob_low"]
+                ob_high = last_bar["bullish_ob_high"]
+                conf_sl = last_bar.get("confirmed_sl_1m", np.nan)
+                leg_low = last_bar.get("leg_low_1m", np.nan)
+                entry_price = float(ob_high) if (self.entry_mode == "limit" and not np.isnan(ob_high)) else price
+                sl_base = (
+                    float(ob_low)
+                    if not np.isnan(ob_low)
+                    else (float(conf_sl) if not np.isnan(conf_sl) else (float(leg_low) if not np.isnan(leg_low) else price - 15.0))
+                )
+                sl2_base = float(leg_low) if not np.isnan(leg_low) else sl_base
+                dist1 = max(self.min_sl_points, min(self.max_sl_points, entry_price - sl_base))
+                dist2 = max(self.min_sl_points, min(self.max_sl_points, entry_price - sl2_base))
+                sl1_price = entry_price - dist1
+                sl2_price = min(entry_price - dist2, sl1_price) if self.sl_mode == "two_stage" else sl1_price
+                tp1_price = entry_price + dist1 * self.tp1_rr
+                tp2_price = entry_price + dist1 * self.default_rr
+                logger.signal(f"訊號觸發，發送 Telegram 即時監控通知 (ID: {TELEGRAM_SIGNAL_CHAT_ID}): {signal_tg_name}")
+                self._handle_signal_action(
+                    "LONG", signal_level, signal_tg_name, entry_price, sl1_price, tp1_price,
+                    price, dt_str, trend_5m, sl2_price=sl2_price, tp2_price=tp2_price
+                )
+            else:
+                ob_high = last_bar["bearish_ob_high"]
+                ob_low = last_bar["bearish_ob_low"]
+                conf_sh = last_bar.get("confirmed_sh_1m", np.nan)
+                leg_high = last_bar.get("leg_high_1m", np.nan)
+                entry_price = float(ob_low) if (self.entry_mode == "limit" and not np.isnan(ob_low)) else price
+                sl_base = (
+                    float(ob_high)
+                    if not np.isnan(ob_high)
+                    else (float(conf_sh) if not np.isnan(conf_sh) else (float(leg_high) if not np.isnan(leg_high) else price + 15.0))
+                )
+                sl2_base = float(leg_high) if not np.isnan(leg_high) else sl_base
+                dist1 = max(self.min_sl_points, min(self.max_sl_points, sl_base - entry_price))
+                dist2 = max(self.min_sl_points, min(self.max_sl_points, sl2_base - entry_price))
+                sl1_price = entry_price + dist1
+                sl2_price = max(entry_price + dist2, sl1_price) if self.sl_mode == "two_stage" else sl1_price
+                tp1_price = entry_price - dist1 * self.tp1_rr
+                tp2_price = entry_price - dist1 * self.default_rr
+                logger.signal(f"訊號觸發，發送 Telegram 即時監控通知 (ID: {TELEGRAM_SIGNAL_CHAT_ID}): {signal_tg_name}")
+                self._handle_signal_action(
+                    "SHORT", signal_level, signal_tg_name, entry_price, sl1_price, tp1_price,
+                    price, dt_str, trend_5m, sl2_price=sl2_price, tp2_price=tp2_price
+                )
+
+    def _handle_signal_action(
+        self,
+        direction: str,
+        signal_level: int,
+        signal_tg_name: str,
+        entry_price: float,
+        sl_price: float,
+        tp1_price: float,
+        price: float,
+        dt_str: str,
+        trend_5m: str,
+        sl2_price: Optional[float] = None,
+        tp2_price: Optional[float] = None,
+    ):
+        """依目前持倉與訊號星級決定開新倉、接力、加碼（僅限 1★ 倉且未曾加碼）或反手。"""
+        with self._lock:
+            pos = self.active_position
+            p_int = int(round(price))
+            e_int = int(round(entry_price))
+            sl_int = int(round(sl_price))
+            if self.tp_mode == "single":
+                tp_int = int(round(tp2_price if tp2_price is not None else tp1_price))
+                tp_label = "TP"
+            else:
+                tp_int = int(round(tp1_price))
+                tp_label = "TP1"
+            dir_label = (
+                f"{'多單限價買' if self.entry_mode == 'limit' else '多單市價買'}"
+                if direction == "LONG"
+                else f"{'空單限價賣' if self.entry_mode == 'limit' else '空單市價賣'}"
+            )
+
+            pure_signal_text = (
+                f"觸發時間：{dt_str}\n"
+                f"最新價格：{p_int}\n"
+                f"大結構趨勢 (5M)：{trend_5m}\n"
+                f"🚨 訊號類型：{signal_tg_name}\n"
+            )
+            if self.sl_mode == "two_stage" and sl2_price is not None and not np.isnan(sl2_price):
+                pure_signal_text += f"💡 {dir_label}：{e_int} | SL1：{sl_int} | SL2：{int(round(sl2_price))} | {tp_label}：{tp_int}"
+            else:
+                pure_signal_text += f"💡 {dir_label}：{e_int} | SL：{sl_int}  | {tp_label}：{tp_int}"
+            send_telegram_notification(pure_signal_text, chat_id=TELEGRAM_SIGNAL_CHAT_ID)
+
+            is_closing = False
+            if pos and "pending_close" in pos:
+                if pos["pending_close"]["stage_type"] in ("SL", "FINAL", "REVERSE"):
+                    is_closing = True
+
+            if pos is None or is_closing:
+                if self.entry_mode == "market" and abs(price - entry_price) > 300:
+                    skip_msg = f"⏸️ [極端跳空過濾] 現價 {p_int} 距離委託價過遠（>300點），略過本次下單。"
+                    logger.info(skip_msg)
+                    send_telegram_notification(skip_msg, chat_id=TELEGRAM_SETTLEMENT_CHAT_ID)
+                    return
+
+                if is_closing:
+                    pos["pending_new_order"] = {
+                        "direction": direction,
+                        "entry_price": entry_price,
+                        "sl_price": sl_price,
+                        "tp1_price": tp1_price,
+                        "tp2_price": tp2_price,
+                        "signal_level": signal_level,
+                        "sl2_price": sl2_price,
+                        "lots": 2,
+                    }
+                    logger.info(
+                        f"🔄 [排隊進場] 舊倉正在平倉中，已將 {signal_level}★ {direction} 新訊號加入等待列，待平倉完成後自動進場。"
+                    )
+                else:
+                    if self.pending_entry_order is not None:
+                        if self.pending_entry_order["direction"] == direction:
+                            logger.info("⏸️ 已有同方向限價掛單等待成交中，略過重複掛單。")
+                            return
+                        self._cancel_pending_entry_order("替換為反向新訊號")
+                    self._place_simulated_2stage_order(
+                        direction,
+                        entry_price,
+                        sl_price,
+                        tp1_price,
+                        signal_level=signal_level,
+                        lots=2,
+                        sl2_price=sl2_price,
+                        tp2_price=tp2_price,
+                        current_price=price,
+                    )
+                return
+
+            if "pending_close" in pos:
+                logger.info(
+                    f"⏸️ 持倉正在部分平倉中（{pos['pending_close']['stage_type']}），偵測到 {signal_level}★ 新訊號略過覆蓋。"
+                )
+                return
+
+            if pos.get("pending_addon") is not None:
+                logger.info("⏸️ 已有加碼委託等待成交回報中，略過重複覆蓋。")
+                return
+
+            # 同向加碼：嚴格限制僅 1★ 部位、尚未加碼過、且收到 2★+ 訊號
+            if direction == pos["direction"]:
+                if self.add_on_mode and pos.get("signal_level") == 1 and signal_level >= 2 and pos.get("addon_count", 0) == 0:
+                    self._add_on_position(
+                        direction, signal_tg_name, entry_price, sl_price, tp1_price, dt_str, sl2_price, tp2_price
+                    )
+                else:
+                    logger.info(
+                        f"⏸️ 已持倉中（{pos['direction']}／{pos.get('signal_level', '?')}★／加碼次數={pos.get('addon_count', 0)}），"
+                        f"不符合 1★ 單次加碼條件，略過 {signal_level}★ 同向訊號。"
+                    )
+                return
+
+            # 反向覆蓋：2★+ 訊號觸發全平反手（標準 2 口）
+            if signal_level >= 2:
+                self._reverse_position(
+                    direction, signal_tg_name, entry_price, sl_price, tp1_price, dt_str, price, sl2_price, tp2_price
+                )
+                return
+
+            logger.info(
+                f"⏸️ 已持倉中（{pos['direction']}／{pos.get('signal_level', '?')}★開倉），偵測到 {signal_level}★ 新訊號但不符合覆蓋條件，略過。"
+            )
+            skip_text = (
+                f"觸發時間：{dt_str}\n"
+                f"最新價格：{p_int}\n"
+                f"🚨 訊號類型：{signal_tg_name}\n"
+                f"⏸️ 已持倉不開新倉"
+            )
+            send_telegram_notification(skip_text, chat_id=TELEGRAM_SETTLEMENT_CHAT_ID)
+
+    def _add_on_position(
+        self,
+        direction: str,
+        signal_tg_name: str,
+        entry_price: float,
+        sl_price: float,
+        tp1_price: float,
+        dt_str: str,
+        sl2_price: Optional[float] = None,
+        tp2_price: Optional[float] = None,
+    ):
+        """1★ 持倉收到 2★+ 同向訊號時加碼 1 口，修正 SL1/TP1 狀態並支援失敗回滾。"""
+        pos = self.active_position
+        if not pos:
+            return
+        add_lots = 1
+        old_lots = int(pos.get("remaining_lots", pos.get("lots", 2)))
+
+        if old_lots + add_lots > self.max_position_lots:
+            logger.info(f"⏸️ [加碼上限] 目前 {old_lots} 口，達到最多 {self.max_position_lots} 口，略過本次加碼。")
             return
 
-        current_entry = pos.get('real_entry_price', pos['entry_price'])
+        current_entry = pos.get("real_entry_price", pos["entry_price"])
         combined_entry = (current_entry * old_lots + entry_price * add_lots) / (old_lots + add_lots)
         combined_risk_points = abs(combined_entry - sl_price)
-        if combined_risk_points > MAX_SL_POINTS:
+        if combined_risk_points > self.max_sl_points:
             logger.info(
-                f"⏸️ [加碼風險上限] 加碼後均價 {combined_entry:.1f} 到新停損 {sl_price:.1f}"
-                f" 相差 {combined_risk_points:.1f} 點，超過 {MAX_SL_POINTS:.0f} 點，略過加碼。"
+                f"⏸️ [加碼風險上限] 加碼後均價 {combined_entry:.1f} 到新停損 {sl_price:.1f} "
+                f"相差 {combined_risk_points:.1f} 點，超過 {self.max_sl_points:.0f} 點，略過加碼。"
             )
             return
 
-        if was_stage2:
-            # Only reset the runner after the add-on passes the exposure checks.
-            pos['stage'] = 1
-            pos.pop('remaining_lots', None)
+        # 儲存加碼前快照，供委託失敗/拒單時完整還原
+        pos["_pre_addon_snapshot"] = {
+            "lots": pos.get("lots"),
+            "remaining_lots": pos.get("remaining_lots", None),
+            "stage": pos.get("stage"),
+            "sl": pos.get("sl"),
+            "sl2": pos.get("sl2"),
+            "sl1_hit": pos.get("sl1_hit", False),
+            "tp1": pos.get("tp1"),
+            "tp2": pos.get("tp2"),
+            "signal_level": pos.get("signal_level"),
+            "addon_count": pos.get("addon_count", 0),
+        }
 
         new_lots = old_lots + add_lots
         preview_close = math.ceil(new_lots / 2)
         preview_remain = new_lots - preview_close
 
-        e_int = int(round(entry_price))
+        pos["stage"] = 1
+        pos["sl"] = sl_price
+        pos["sl2"] = sl2_price if (sl2_price is not None and not np.isnan(sl2_price)) else sl_price
+        pos["sl1_hit"] = False
+        pos["tp1"] = tp1_price
+        if tp2_price is not None:
+            pos["tp2"] = tp2_price
+        pos["signal_level"] = 2
+
         sl_int = int(round(sl_price))
         tp_int = int(round(tp1_price))
-
+        sl_str = (
+            f"SL1: {sl_int} | SL2: {int(round(sl2_price))}"
+            if (self.sl_mode == "two_stage" and sl2_price is not None and not np.isnan(sl2_price))
+            else f"SL: {sl_int}"
+        )
+        remain_note = (
+            f"下次 TP1 將平 {preview_close} 口、留 {preview_remain} 口續抱"
+            if preview_remain > 0
+            else f"下次 TP1 將全部 {preview_close} 口出場"
+        )
         logger.signal(f"🔼 [2★訊號加倉] {direction} 同方向加碼 {add_lots} 口（{old_lots}→{new_lots} 口），套用新 SL/TP1")
-
-        pos['lots'] = new_lots
-        pos['sl'] = sl_price
-        if sl2_price is not None and not np.isnan(sl2_price):
-            pos['sl2'] = sl2_price
-        else:
-            pos.pop('sl2', None)
-        pos['sl1_hit'] = False
-        pos['tp1'] = tp1_price
-        pos['signal_level'] = 2  # 持倉升級為 2★
-
-        sl_str = f"SL1: {sl_int} | SL2: {int(round(sl2_price))}" if sl2_price is not None and not np.isnan(sl2_price) else f"SL: {sl_int}"
-        remain_note = f"下次 TP1 將平 {preview_close} 口、留 {preview_remain} 口續抱" if preview_remain > 0 else f"下次 TP1 將全部 {preview_close} 口出場"
-        msg = (
+        send_telegram_notification(
             f"🔼 <b>[SMC 加倉通知 - 2★訊號覆蓋1★持倉]</b>\n"
             f"━━━━━━━━━━━━━━━━━━\n"
             f"<b>觸發時間</b>：{dt_str}\n"
             f"<b>訊號類型</b>：{signal_tg_name}\n"
             f"<b>加碼部位</b>：+{add_lots} 口（{old_lots} → {new_lots} 口）\n"
             f"<b>更新 </b>{sl_str}｜<b>更新 TP1</b>：<code>{tp_int}</code>\n"
-            f"<b>停利規劃</b>：{remain_note}"
+            f"<b>停利規劃</b>：{remain_note}",
+            chat_id=TELEGRAM_SETTLEMENT_CHAT_ID,
         )
-        send_telegram_notification(msg, chat_id=TELEGRAM_SETTLEMENT_CHAT_ID)
 
-        if self.api is not None and self.contract is not None:
+        pos["pending_addon"] = {"req_lots": add_lots, "filled_lots": 0, "base_lots": old_lots}
+
+        if self.mode == "shioaji" and self.api is not None and self.contract is not None:
             try:
                 act = sj.Action.Buy if direction == "LONG" else sj.Action.Sell
+                use_limit = self.entry_mode == "limit"
                 order = self.api.Order(
                     action=act,
-                    price=0,
+                    price=int(round(entry_price)) if use_limit else 0,
                     quantity=add_lots,
                     order_type=sj.OrderType.ROD,
-                    price_type=sj.FuturesPriceType.MKT if hasattr(sj, 'FuturesPriceType') else sj.StockPriceType.MKT
+                    price_type=(
+                        (sj.FuturesPriceType.LMT if use_limit else sj.FuturesPriceType.MKT)
+                        if hasattr(sj, "FuturesPriceType")
+                        else (sj.StockPriceType.LMT if use_limit else sj.StockPriceType.MKT)
+                    ),
                 )
                 trade = self._place_shioaji_order_with_retry(order, purpose="加碼單")
-                
-                # 記錄此加碼單，供 Callback 配對
-                if trade and trade.order:
-                    # 由於尚未取得真實均價，先將 pending_trade 放進 active_position
-                    if 'pending_trades' not in pos:
-                        pos['pending_trades'] = []
-                    pos['pending_trades'].append({
-                        'trade': trade,
-                        'purpose': 'add_on',
-                        'req_lots': add_lots
-                    })
-                
-                logger.signal(f"✅ [Shioaji 加碼下單成功] 交易單號等待回報...")
+                if pos.get("pending_addon") is not None:
+                    pos["pending_addon"]["trade"] = trade
+                    pos["pending_addon"]["ordno"] = self._extract_trade_id(trade)
+                logger.signal("✅ [Shioaji 加碼下單成功] 交易單號等待回報...")
             except Exception as e:
-                logger.error(f"❌ [Shioaji 加碼下單失敗]: {str(e)}")
+                snap = pos.pop("_pre_addon_snapshot", None)
+                pos.pop("pending_addon", None)
+                if isinstance(snap, dict):
+                    for k, v in snap.items():
+                        if v is None and k == "remaining_lots":
+                            pos.pop("remaining_lots", None)
+                        else:
+                            pos[k] = v
+                logger.error(f"❌ [Shioaji 加碼下單失敗，已回滾部位]: {str(e)}")
         else:
-            # 模擬模式：直接觸發加碼成交回報
             msg = {
-                'action': 'Buy' if direction == "LONG" else 'Sell',
-                'price': entry_price,
-                'quantity': add_lots
+                "action": "Buy" if direction == "LONG" else "Sell",
+                "price": entry_price,
+                "quantity": add_lots,
             }
-            deal_state = getattr(getattr(sc, 'OrderState', None), 'FuturesDeal', getattr(getattr(sj, 'OrderState', None), 'FuturesDeal', 10))
+            deal_state = getattr(
+                getattr(sc, "OrderState", None),
+                "FuturesDeal",
+                getattr(getattr(sj, "OrderState", None), "FuturesDeal", 10),
+            )
             self._on_order_callback(deal_state, msg)
 
-    def _reverse_position(self, direction: str, signal_tg_name: str, entry_price: float,
-                           sl_price: float, tp1_price: float, dt_str: str, price: float, sl2_price: float = None):
-        """2★ 訊號反方向覆蓋 1★ 持倉：先以目前市價強制平倉舊部位，再反向開 1 口新倉。"""
+    def _reverse_position(
+        self,
+        direction: str,
+        signal_tg_name: str,
+        entry_price: float,
+        sl_price: float,
+        tp1_price: float,
+        dt_str: str,
+        price: float,
+        sl2_price: Optional[float] = None,
+        tp2_price: Optional[float] = None,
+    ):
+        """2★+ 訊號反方向覆蓋持倉：先全平舊部位，結算後反向開標準 2 口新倉。"""
         pos = self.active_position
-        lots = pos.get('remaining_lots', pos.get('lots', 2)) if pos.get('stage') == 2 else pos.get('lots', 2)
-
-        # 改用實際送單平倉，待成交後再反手
-        pos['pending_reverse_order'] = {
-            'direction': direction,
-            'entry_price': entry_price,
-            'sl_price': sl_price,
-            'sl2_price': sl2_price,
-            'tp1_price': tp1_price,
+        if not pos:
+            return
+        lots = int(pos.get("remaining_lots", pos.get("lots", 2)))
+        pos["pending_reverse_order"] = {
+            "direction": direction,
+            "entry_price": entry_price,
+            "sl_price": sl_price,
+            "sl2_price": sl2_price,
+            "tp1_price": tp1_price,
+            "tp2_price": tp2_price,
+            "signal_level": 2,
+            "lots": 2,
         }
-        self._send_close_order(lots, 'REVERSE', f"🔄 偵測到反方向 2★ 訊號（{signal_tg_name}），強制平倉反手")
+        self._send_close_order(lots, "REVERSE", f"🔄 偵測到反方向 2★+ 訊號（{signal_tg_name}），強制平倉反手")
 
-    def _place_simulated_2stage_order(self, direction: str, entry_price: float, sl_price: float,
-                                       tp1_price: float, signal_level: int = 1, lots: int = 2, sl2_price: float = None):
-        """透過 Shioaji 模擬環境自動送出限價進場與二階段分批停利委託
+    def _place_simulated_2stage_order(
+        self,
+        direction: str,
+        entry_price: float,
+        sl_price: float,
+        tp1_price: float,
+        signal_level: int = 1,
+        lots: int = 2,
+        sl2_price: Optional[float] = None,
+        tp2_price: Optional[float] = None,
+        current_price: Optional[float] = None,
+    ):
+        """依 entry_mode 送出限價 (ROD+LMT) 或市價 (ROD+MKT) 委託，確保回呼抵達前不誤建幽靈部位。"""
+        if self.entry_mode == "market" and current_price is not None and abs(current_price - entry_price) > 300:
+            logger.warning(f"⏸️ [跳空過濾] 現價 {current_price:.1f} 與委託價 {entry_price:.1f} 差距 > 300 點，取消開倉。")
+            return
 
-        Args:
-            signal_level: 開倉訊號的星級（1=Sweep, 2=MSS, 3=CISD），記錄在持倉上供後續覆蓋規則判斷。
-            lots: 下單口數，預設 2 口（標準 2 階段停利模型）；反向覆蓋開倉時為 1 口。
-        """
         e_int = int(round(entry_price))
         sl_int = int(round(sl_price))
-        tp_int = int(round(tp1_price))
-        
-        logger.info(f"🤖 [Shioaji 模擬下單觸發] 自動發起 {lots} 口小台 {direction} 委託 | 限價: {e_int}, SL: {sl_int}, TP1: {tp_int}")
-        
-        # 設定即時持倉追蹤 (二階段停利)
-        pos_data = {
-            'direction': direction,
-            'entry_price': entry_price,
-            'sl': sl_price,
-            'sl2': sl2_price,
-            'sl1_hit': False,
-            'tp1': tp1_price,
-            'stage': 1,
-            'signal_level': signal_level,
-            'lots': lots,
-            'entry_filled_lots': 0,
-            'entry_fill_value': 0.0,
-            'entry_notice_sent': False,
-        }
-        
-        if self.mode == "mock" and getattr(self, 'entry_mode', 'market') == 'limit':
-            self.mock_pending_order = pos_data
-            logger.info(f"⏸️ [Mock Limit] 限價單已加入模擬掛單佇列: {direction} @ {entry_price}")
+        if self.tp_mode == "single":
+            tp_int = int(round(tp2_price if tp2_price is not None else tp1_price))
+            tp_label = "TP"
         else:
-            self.active_position = pos_data
-        
-        # [FIX] 原判斷式為 `hasattr(self, 'api') and ... and self.contract is None`：
-        # self.api / self.contract 從未在別處被賦值，hasattr 永遠是 False，
-        # 且就算賦值了，`self.contract is None` 這個條件邏輯也是反的
-        # （應該是「有合約才下單」而不是「沒合約才下單」）。
-        # 這裡改為 self.api / self.contract 已在 _run_shioaji() 中綁定，
-        # 且合約存在時才真正送出委託。
-        if self.api is not None and self.contract is not None:
+            tp_int = int(round(tp1_price))
+            tp_label = "TP1"
+        mode_tag = "限價" if self.entry_mode == "limit" else "市價"
+        contract_label = getattr(self.contract, "code", None) or self.contract_code
+
+        logger.info(
+            f"🤖 [{contract_label} {mode_tag}下單觸發] 發起 {lots} 口 {direction} 委託 | "
+            f"{mode_tag}: {e_int}, SL: {sl_int}, {tp_label}: {tp_int}"
+        )
+
+        pos_data = {
+            "direction": direction,
+            "entry_price": entry_price,
+            "sl": sl_price,
+            "sl2": sl2_price if sl2_price is not None else sl_price,
+            "sl1_hit": False,
+            "tp1": tp1_price,
+            "tp2": tp2_price if tp2_price is not None else tp1_price,
+            "stage": 1,
+            "signal_level": signal_level,
+            "lots": lots,
+            "target_lots": lots,
+            "entry_filled_lots": 0,
+            "entry_fill_value": 0.0,
+            "entry_notice_sent": False,
+            "addon_count": 0,
+            "bars_pending": 0,
+        }
+
+        if self.entry_mode == "limit":
+            self.pending_entry_order = pos_data
+            self.mock_pending_order = pos_data
+            if self.mode == "mock" or self.api is None or self.contract is None:
+                logger.info(f"⏸️ [Mock Limit] 限價單已加入模擬掛單佇列: {direction} @ {e_int}")
+                return
+
             try:
                 act = sj.Action.Buy if direction == "LONG" else sj.Action.Sell
                 order = self.api.Order(
                     action=act,
-                    price=0, # 市價單不指定價格
-                    quantity=lots,  # 依 signal_level/覆蓋規則決定口數
-                    order_type=sj.OrderType.ROD, # 市價單(MKT) 在 Shioaji 也可以搭配 ROD
-                    price_type=sj.FuturesPriceType.MKT if hasattr(sj, 'FuturesPriceType') else sj.StockPriceType.MKT
+                    price=e_int,
+                    quantity=lots,
+                    order_type=sj.OrderType.ROD,
+                    price_type=sj.FuturesPriceType.LMT if hasattr(sj, "FuturesPriceType") else sj.StockPriceType.LMT,
                 )
-                trade = self._place_shioaji_order_with_retry(order, purpose="進場單")
-                
-                if trade and trade.order:
-                    if 'pending_trades' not in self.active_position:
-                        self.active_position['pending_trades'] = []
-                    self.active_position['pending_trades'].append({
-                        'trade': trade,
-                        'purpose': 'entry',
-                        'req_lots': lots
-                    })
-                
-                logger.signal(f"✅ [Shioaji 模擬帳戶進場委託已送出] 等待成交回報...")
+                trade = self._place_shioaji_order_with_retry(order, purpose="限價進場單")
+                if self.pending_entry_order is not None:
+                    self.pending_entry_order["trade"] = trade
+                    self.pending_entry_order["ordno"] = self._extract_trade_id(trade)
+                logger.signal(f"✅ [Shioaji 限價進場委託已送出 @ {e_int}] 等待成交回報...")
             except Exception as e:
-                logger.error(f"❌ [Shioaji 模擬帳戶下單失敗]: {str(e)}")
-        else:
-            # 模擬模式：直接觸發進場成交回報
-            msg = {
-                'action': 'Buy' if direction == "LONG" else 'Sell',
-                'price': entry_price,
-                'quantity': lots
-            }
-            deal_state = getattr(getattr(sc, 'OrderState', None), 'FuturesDeal', getattr(getattr(sj, 'OrderState', None), 'FuturesDeal', 10))
-            self._on_order_callback(deal_state, msg)
+                if self.pending_entry_order is pos_data:
+                    self.pending_entry_order = None
+                    self.mock_pending_order = None
+                logger.error(f"❌ [Shioaji 限價進場下單失敗]: {str(e)}")
+            return
 
-    def _calc_pnl(self, entry_price: float, exit_price: float, direction: str, lots: int) -> "tuple[float, float]":
-        """依成交價格與口數計算淨點數與淨損益(NTD)。
-
-        [FIX] 舊版公式（`net_pts*50 - 100`）完全沒有依口數縮放，就算文字寫「2 口」，
-        算出來的錢其實只等於 1 口的損益。這裡統一改用小台每口 50 NTD 點值，
-        mock fill 依 config.py 的 SLIPPAGE_POINTS（單邊）估算來回滑價；券商回報價已含
-        實際滑價，不重複扣除。手續費依 COMMISSION_FEE（單邊）換算來回成本，並按
-        `lots` 縮放。
-        """
-        dir_mult = 1 if direction == 'LONG' else -1
-        # Broker callback prices are actual fills, so their execution slippage is
-        # already reflected in entry_price/exit_price. Only mock fills need the
-        # configured synthetic slippage deduction.
-        slippage_pts = 0.0 if self.api is not None and self.contract is not None else ROUNDTRIP_SLIPPAGE_PTS
-        net_pts = (exit_price - entry_price) * dir_mult - slippage_pts
-        net_pnl = net_pts * MINI_POINT_VALUE * lots - ROUNDTRIP_COMMISSION_PER_LOT * lots
-        return net_pts, net_pnl
-
-    @staticmethod
-    def _remove_closed_entry_basis(pos: dict, entry_price: float, closed_lots: int) -> None:
-        """Remove a partial exit from the tracked weighted-average open basis."""
-        filled_lots = max(0, pos.get('entry_filled_lots', 0) - closed_lots)
-        fill_value = max(0.0, pos.get('entry_fill_value', 0.0) - entry_price * closed_lots)
-        pos['entry_filled_lots'] = filled_lots
-        pos['entry_fill_value'] = fill_value
-        if filled_lots:
-            pos['real_entry_price'] = fill_value / filled_lots
-
-    # ── 餘額暫存檔管理 ──
-    def _init_balance_file(self):
-        """初始化或載入餘額暫存檔"""
-        import json
-        balance_file = os.path.join(os.path.dirname(__file__), "..", "data", "balance.json")
-        try:
-            os.makedirs(os.path.dirname(balance_file), exist_ok=True)
-            if not os.path.exists(balance_file):
-                with open(balance_file, "w") as f:
-                    json.dump({"equity": 0, "last_update": ""}, f)
-                logger.info("已建立餘額暫存檔，初始值 0")
-        except Exception as e:
-            logger.warning(f"初始化餘額暫存檔失敗: {e}")
-
-    def _get_balance(self) -> float:
-        """讀取暫存餘額"""
-        import json
-        balance_file = os.path.join(os.path.dirname(__file__), "..", "data", "balance.json")
-        try:
-            with open(balance_file, "r") as f:
-                return json.load(f).get("equity", 0)
-        except:
-            return 0
-
-    def _update_balance(self, pnl: float):
-        """將淨損益累加入暫存餘額"""
-        import json
-        balance_file = os.path.join(os.path.dirname(__file__), "..", "data", "balance.json")
-        current = self._get_balance()
-        new_balance = current + pnl
-        with open(balance_file, "w") as f:
-            json.dump({"equity": new_balance, "last_update": datetime.datetime.now().isoformat()}, f)
-        logger.info(f"餘額更新: {current:+,.0f} -> {new_balance:+,.0f} NTD (本次 {pnl:+,.0f})")
-
-    def _send_close_order(self, lots: int, stage_type: str, reason: str):
-        pos = self.active_position
-        if not pos: return
-        
-        pos['pending_close'] = {
-            'req_lots': lots,
-            'filled_lots': 0,
-            'total_value': 0.0,
-            'stage_type': stage_type,
-            'reason': reason
-        }
-        
-        if self.api is not None and self.contract is not None:
+        # 市價模式
+        self.active_position = pos_data
+        if self.mode == "shioaji" and self.api is not None and self.contract is not None:
             try:
-                # 平倉單：多單賣出，空單買進
-                act = sj.Action.Sell if pos['direction'] == "LONG" else sj.Action.Buy
+                act = sj.Action.Buy if direction == "LONG" else sj.Action.Sell
                 order = self.api.Order(
                     action=act,
                     price=0,
                     quantity=lots,
-                    order_type=sj.OrderType.ROD,  # Shioaji 市價有時也可使用 ROD
-                    price_type=sj.FuturesPriceType.MKT if hasattr(sj, 'FuturesPriceType') else sj.StockPriceType.MKT
+                    order_type=sj.OrderType.ROD,
+                    price_type=sj.FuturesPriceType.MKT if hasattr(sj, "FuturesPriceType") else sj.StockPriceType.MKT,
                 )
-                trade = self._place_shioaji_order_with_retry(order, purpose="平倉單")
-                logger.signal(f"✅ [Shioaji 平倉委託已送出] 等待成交回報... (原因: {reason})")
+                trade = self._place_shioaji_order_with_retry(order, purpose="市價進場單")
+                if self.active_position is pos_data:
+                    pos_data["entry_trade"] = trade
+                    pos_data["entry_ordno"] = self._extract_trade_id(trade)
+                logger.signal("✅ [Shioaji 市價進場委託已送出] 等待成交回報...")
             except Exception as e:
-                # [CRITICAL FIX] 下單失敗時，必須立即釋放 pending_close 標記！
-                # 否則持倉將永久卡在 pending_close 狀態，後續所有訊號與止損檢查全部被鎖死！
-                pos.pop('pending_close', None)
-                logger.error(f"❌ [Shioaji 平倉單下單失敗]: {str(e)}")
-                try:
-                    fail_msg = (
-                        f"🚨 <b>[Shioaji 平倉委託失敗警報]</b>\n"
-                        f"━━━━━━━━━━━━━━━━━━\n"
-                        f"<b>原因</b>：{reason}\n"
-                        f"<b>口數</b>：{lots} 口\n"
-                        f"<b>錯誤訊息</b>：<code>{str(e)}</code>\n"
-                        f"⚠️ 已自動解除 pending 鎖定，系統後續將繼續監控並嘗試平倉。"
-                    )
-                    send_telegram_notification(fail_msg, chat_id=TELEGRAM_SETTLEMENT_CHAT_ID)
-                except Exception:
-                    pass
+                if self.active_position is pos_data and pos_data.get("entry_filled_lots", 0) == 0:
+                    self.active_position = None
+                logger.error(f"❌ [Shioaji 市價進場下單失敗]: {str(e)}")
         else:
-            # 模擬模式 (無真實 API)：直接模擬成交回報
-            sim_price = pos['entry_price']
-            
-            if stage_type in ['SL', 'SL1'] or 'SL' in reason:
-                # 停損觸發：優先找 sl2，若無則用 sl
-                sim_price = pos.get('sl2', pos.get('sl', pos['entry_price'])) if 'SL2' in reason else pos.get('sl', pos['entry_price'])
-            elif stage_type == 'TP1' or 'TP1' in reason:
-                # 二階停利第一階段
-                sim_price = pos.get('tp1', pos['entry_price'])
-            elif '單一停利' in reason or '目標' in reason or 'TP' in reason:
-                # 單一停利或最終目標
-                sim_price = pos.get('tp2', pos.get('tp1', pos['entry_price']))
-            else:
-                # 反向訊號提早平倉、強制平倉等，用當前 K 線收盤價或現價
-                if self.current_bar_1m is not None:
-                    sim_price = self.current_bar_1m['close']
-                    
-            # 容錯處理：如果有設定但卻是 NaN，則抓市價
-            if pd.isna(sim_price) and self.current_bar_1m is not None:
-                sim_price = self.current_bar_1m['close']
-            
-            # 使用當前時間模擬成交，或者因為沒有最新 K 線價格，簡單傳入 0 讓 _process_settlement_deal 使用上次理論價格...
-            # 其實最好的方法是直接傳遞一個假的 msg 到 _on_order_callback
             msg = {
-                'action': 'Sell' if pos['direction'] == 'LONG' else 'Buy',
-                'price': sim_price,
-                'quantity': lots
+                "action": "Buy" if direction == "LONG" else "Sell",
+                "price": entry_price,
+                "quantity": lots,
             }
-            deal_state = getattr(getattr(sc, 'OrderState', None), 'FuturesDeal', getattr(getattr(sj, 'OrderState', None), 'FuturesDeal', 10))
+            deal_state = getattr(
+                getattr(sc, "OrderState", None),
+                "FuturesDeal",
+                getattr(getattr(sj, "OrderState", None), "FuturesDeal", 10),
+            )
             self._on_order_callback(deal_state, msg)
 
-    def _check_position_settlement(self, last_bar: Dict[str, Any]):
-        """即時檢查持倉是否到達 TP1 (3.0x RR)、保本點 SL、或反轉訊號，並自動送出平倉委託"""
-        pos = self.active_position
-        if pos is None:
-            return
+    def _calc_pnl(self, entry_price: float, exit_price: float, direction: str, lots: int) -> Tuple[float, float]:
+        """依小/微台點值、來回手續費與 TAIFEX 期交稅計算淨點數與淨損益 (NTD)。"""
+        point_value = float(getattr(_cfg, "FUTURES_POINT_VALUE", 50.0))
+        tax_rate = float(getattr(_cfg, "FUTURES_TAX_RATE", 0.00002))
+        commission_per_side = float(getattr(_cfg, "COMMISSION_FEE", COMMISSION_FEE))
 
-        if 'pending_close' in pos:
+        dir_mult = 1 if direction == "LONG" else -1
+        # Shioaji 真實/模擬帳戶成交價已含實盤滑價；僅本地 mock 模式額外扣合成滑價
+        slippage_pts = 0.0 if (self.mode == "shioaji" and self.api is not None and self.contract is not None) else ROUNDTRIP_SLIPPAGE_PTS
+        net_pts = (exit_price - entry_price) * dir_mult - slippage_pts
+        tax_cost = (
+            round(entry_price * point_value * lots * tax_rate)
+            + round(exit_price * point_value * lots * tax_rate)
+        ) if tax_rate > 0 else 0.0
+        commission_cost = 2.0 * commission_per_side * lots
+        net_pnl = net_pts * point_value * lots - commission_cost - tax_cost
+        return net_pts, net_pnl
+
+    @staticmethod
+    def _remove_closed_entry_basis(pos: dict, entry_price: float, closed_lots: int) -> None:
+        """從加權開倉成本基準中移除已部分平倉之部位。"""
+        filled_lots = max(0, pos.get("entry_filled_lots", 0) - closed_lots)
+        fill_value = max(0.0, pos.get("entry_fill_value", 0.0) - entry_price * closed_lots)
+        pos["entry_filled_lots"] = filled_lots
+        pos["entry_fill_value"] = fill_value
+        if filled_lots:
+            pos["real_entry_price"] = fill_value / filled_lots
+
+    # ── 餘額暫存檔管理（帳戶模式隔離 + 原子寫入） ──
+    def _init_balance_file(self):
+        """初始化獨立帳戶餘額檔；若既有檔案毀損絕不覆寫歸零。"""
+        with self._lock:
+            try:
+                os.makedirs(os.path.dirname(self.balance_file), exist_ok=True)
+                if not os.path.exists(self.balance_file):
+                    self._atomic_write_json(self.balance_file, {"equity": 0.0, "last_update": ""})
+                    logger.info(f"已建立獨立餘額檔 ({os.path.basename(self.balance_file)})，初始值 0")
+                else:
+                    with open(self.balance_file, "r", encoding="utf-8") as f:
+                        json.load(f)
+            except Exception as e:
+                logger.error(f"檢查/初始化餘額檔失敗 ({self.balance_file})，保留原檔不歸零: {e}")
+
+    @staticmethod
+    def _atomic_write_json(path: str, data: Dict[str, Any]) -> None:
+        parent = os.path.dirname(os.path.abspath(path))
+        os.makedirs(parent, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(prefix=".bal_", suffix=".tmp", dir=parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, path)
+        except Exception:
+            try:
+                if os.path.exists(tmp_path):
+                    os.unlink(tmp_path)
+            except OSError:
+                pass
+            raise
+
+    def _get_balance(self) -> float:
+        """讀取餘額；若既有檔案毀損則拋出例外避免誤回 0 覆蓋歷史資料。"""
+        with self._lock:
+            if not os.path.exists(self.balance_file):
+                return 0.0
+            with open(self.balance_file, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return float(data.get("equity", 0.0))
+
+    def _update_balance(self, pnl: float):
+        """將淨損益原子性累加入隔離餘額檔；讀檔失敗時中止寫入避免歸零。"""
+        with self._lock:
+            try:
+                current = self._get_balance()
+            except Exception as e:
+                logger.error(f"❌ 讀取餘額檔失敗，中止寫入以保護歷史餘額不被歸零 ({e})")
+                return
+            new_balance = current + pnl
+            self._atomic_write_json(
+                self.balance_file,
+                {"equity": new_balance, "last_update": datetime.datetime.now().isoformat()},
+            )
+            logger.info(f"餘額更新: {current:+,.0f} -> {new_balance:+,.0f} NTD (本次 {pnl:+,.0f})")
+
+    def _send_close_order(self, lots: int, stage_type: str, reason: str) -> bool:
+        """送出平倉委託；依實得 entry_filled_lots 限制平倉口數並防呆超平。"""
+        pos = self.active_position
+        if not pos:
+            return False
+
+        if self.mode == "shioaji":
+            filled_lots = int(pos.get("entry_filled_lots", 0) or 0)
+            if filled_lots <= 0:
+                if pos.get("entry_trade") is not None and self.api is not None:
+                    try:
+                        self.api.cancel_order(pos["entry_trade"])
+                    except Exception:
+                        pass
+                logger.warning(f"⚠️ 進場單尚未有任何口數成交，取消委託並清除本地部位，不送平倉單 ({reason})")
+                self.active_position = None
+                return False
+            if lots > filled_lots:
+                logger.warning(f"⚠️ 平倉請求 {lots} 口超過實有 {filled_lots} 口，已鉗制為 {filled_lots} 口避免反手變裸單。")
+                lots = filled_lots
+                pos["lots"] = filled_lots
+                if "remaining_lots" in pos:
+                    pos["remaining_lots"] = filled_lots
+            # 若原初倉仍有未成交殘單，先嘗試取消
+            if pos.get("target_lots") and filled_lots < pos["target_lots"] and pos.get("entry_trade") is not None and self.api is not None:
+                try:
+                    self.api.cancel_order(pos["entry_trade"])
+                except Exception:
+                    pass
+
+        if lots <= 0:
+            return False
+
+        pos["pending_close"] = {
+            "req_lots": lots,
+            "filled_lots": 0,
+            "total_value": 0.0,
+            "stage_type": stage_type,
+            "reason": reason,
+        }
+
+        if self.mode == "shioaji" and self.api is not None and self.contract is not None:
+            try:
+                act = sj.Action.Sell if pos["direction"] == "LONG" else sj.Action.Buy
+                order = self.api.Order(
+                    action=act,
+                    price=0,
+                    quantity=lots,
+                    order_type=sj.OrderType.ROD,
+                    price_type=sj.FuturesPriceType.MKT if hasattr(sj, "FuturesPriceType") else sj.StockPriceType.MKT,
+                )
+                trade = self._place_shioaji_order_with_retry(order, purpose="平倉單")
+                if "pending_close" in pos:
+                    pos["pending_close"]["ordno"] = self._extract_trade_id(trade)
+                logger.signal(f"✅ [Shioaji 平倉委託已送出] 等待成交回報... (原因: {reason})")
+                return True
+            except Exception as e:
+                pos.pop("pending_close", None)
+                if stage_type == "SL1":
+                    pos["sl1_hit"] = False
+                logger.error(f"❌ [Shioaji 平倉單下單失敗]: {str(e)}")
+                send_telegram_notification(
+                    f"🚨 <b>[Shioaji 平倉委託失敗警報]</b>\n"
+                    f"━━━━━━━━━━━━━━━━━━\n"
+                    f"<b>原因</b>：{reason}\n"
+                    f"<b>口數</b>：{lots} 口\n"
+                    f"<b>錯誤訊息</b>：<code>{str(e)}</code>\n"
+                    f"⚠️ 已自動解除 pending 鎖定，系統後續將繼續監控並嘗試平倉。",
+                    chat_id=TELEGRAM_SETTLEMENT_CHAT_ID,
+                )
+                return False
+        else:
+            sim_price = pos["entry_price"]
+            if stage_type in ("SL", "SL1") or "SL" in reason:
+                sim_price = (
+                    pos.get("sl2", pos.get("sl", pos["entry_price"]))
+                    if "SL2" in reason
+                    else pos.get("sl", pos["entry_price"])
+                )
+            elif stage_type == "TP1" or "TP1" in reason:
+                sim_price = pos.get("tp1", pos["entry_price"])
+            elif "單一停利" in reason or "目標" in reason or "TP" in reason:
+                sim_price = pos.get("tp2", pos.get("tp1", pos["entry_price"]))
+            else:
+                latest_p = self._latest_price()
+                if latest_p is not None:
+                    sim_price = latest_p
+            if pd.isna(sim_price):
+                latest_p = self._latest_price()
+                if latest_p is not None:
+                    sim_price = latest_p
+
+            msg = {
+                "action": "Sell" if pos["direction"] == "LONG" else "Buy",
+                "price": sim_price,
+                "quantity": lots,
+            }
+            deal_state = getattr(
+                getattr(sc, "OrderState", None),
+                "FuturesDeal",
+                getattr(getattr(sj, "OrderState", None), "FuturesDeal", 10),
+            )
+            self._on_order_callback(deal_state, msg)
+            return True
+
+    def _check_position_settlement(self, last_bar: Dict[str, Any]):
+        """即時檢查持倉之當沖強平、SL1/SL2 停損、TP1 分批停利與 Stage 2 保護性出場。"""
+        pos = self.active_position
+        if pos is None or "pending_close" in pos:
             return
 
         if self.isq_mode:
-            bar_time = last_bar['ts'].time()
+            bar_time = last_bar["ts"].time()
             bar_sec = bar_time.hour * 3600 + bar_time.minute * 60 + bar_time.second
             if self.isq_start_sec <= bar_sec <= self.isq_end_sec:
-                close_lots = pos.get('remaining_lots', pos.get('lots', 0))
+                close_lots = pos.get("remaining_lots", pos.get("lots", 0))
                 if close_lots > 0:
                     self._send_close_order(
                         close_lots,
-                        'FINAL',
-                        f"⏰ 當沖強制平倉 ({INTRADAY_EXIT_START}-{INTRADAY_EXIT_END})"
+                        "FINAL",
+                        f"⏰ 當沖強制平倉 ({INTRADAY_EXIT_START}-{INTRADAY_EXIT_END})",
                     )
                 return
 
-        price = last_bar['close']
-        high = last_bar['high']
-        low = last_bar['low']
-        total_lots = pos.get('lots', 2)
+        high = float(last_bar["high"])
+        low = float(last_bar["low"])
+        total_lots = int(pos.get("lots", 2))
 
-        # Stage 1: 尚未到達 TP1
-        if pos['stage'] == 1:
-            if not pos.get('sl1_hit', False):
-                is_sl_hit = (low <= pos['sl']) if pos['direction'] == 'LONG' else (high >= pos['sl'])
+        if pos["stage"] == 1:
+            if not pos.get("sl1_hit", False):
+                is_sl_hit = (low <= pos["sl"]) if pos["direction"] == "LONG" else (high >= pos["sl"])
                 if is_sl_hit:
-                    if self.sl_mode == 'two_stage' and pos.get('sl2') and not np.isnan(pos['sl2']):
+                    if self.sl_mode == "two_stage" and pos.get("sl2") is not None and not np.isnan(pos["sl2"]):
                         close_lots = math.ceil(total_lots / 2)
                         if close_lots >= total_lots:
-                            self._send_close_order(total_lots, 'SL', "🛑 觸及 SL 停損價 (部位不足，全數停損)")
+                            self._send_close_order(total_lots, "SL", "🛑 觸及 SL 停損價 (部位不足，全數停損)")
                         else:
-                            pos['sl1_hit'] = True
-                            self._send_close_order(close_lots, 'SL1', "🛑 觸及 SL1 停損價 (分批停損)")
+                            pos["sl1_hit"] = True
+                            self._send_close_order(close_lots, "SL1", "🛑 觸及 SL1 停損價 (分批停損)")
                         return
-                    else:
-                        self._send_close_order(total_lots, 'SL', "🛑 觸及 SL 停損價")
-                        return
+                    self._send_close_order(total_lots, "SL", "🛑 觸及 SL 停損價")
+                    return
             else:
-                if self.sl_mode == 'two_stage' and pos.get('sl2') and not np.isnan(pos['sl2']):
-                    is_sl2_hit = (low <= pos['sl2']) if pos['direction'] == 'LONG' else (high >= pos['sl2'])
+                if self.sl_mode == "two_stage" and pos.get("sl2") is not None and not np.isnan(pos["sl2"]):
+                    is_sl2_hit = (low <= pos["sl2"]) if pos["direction"] == "LONG" else (high >= pos["sl2"])
                     if is_sl2_hit:
-                        remain_lots = pos.get('remaining_lots', total_lots - math.ceil(total_lots / 2))
+                        remain_lots = int(pos.get("remaining_lots", total_lots - math.ceil(total_lots / 2)))
                         if remain_lots > 0:
-                            self._send_close_order(remain_lots, 'FINAL', "🛑 觸及 SL2 停損價 (最終停損)")
+                            self._send_close_order(remain_lots, "FINAL", "🛑 觸及 SL2 停損價 (最終停損)")
                         return
 
-            # Check TP
-            if self.tp_mode == 'two_stage':
-                is_tp1_hit = (high >= pos['tp1']) if pos['direction'] == 'LONG' else (low <= pos['tp1'])
+            if self.tp_mode == "two_stage":
+                is_tp1_hit = (high >= pos["tp1"]) if pos["direction"] == "LONG" else (low <= pos["tp1"])
                 if is_tp1_hit:
-                    if pos.get('sl1_hit', False):
-                        remain_lots = pos.get('remaining_lots', total_lots - math.ceil(total_lots / 2))
+                    if pos.get("sl1_hit", False):
+                        remain_lots = int(pos.get("remaining_lots", total_lots - math.ceil(total_lots / 2)))
                         if remain_lots > 0:
-                            self._send_close_order(remain_lots, 'FINAL', "🎯 觸及 TP1 目標 (剩餘部位全平)")
+                            self._send_close_order(remain_lots, "FINAL", "🎯 觸及 TP1 目標 (剩餘部位全平)")
                         return
-                    else:
-                        close_lots = math.ceil(total_lots / 2)
-                        remain_lots = total_lots - close_lots
-                        stage = 'FINAL' if remain_lots <= 0 else 'TP1'
-                        reason = f"🎯 到達 TP1 第一目標 (分批停利)" if remain_lots > 0 else f"🎯 到達 TP1 (全平)"
-                        self._send_close_order(close_lots, stage, reason)
-                        return
+                    close_lots = math.ceil(total_lots / 2)
+                    remain_lots = total_lots - close_lots
+                    stage = "FINAL" if remain_lots <= 0 else "TP1"
+                    reason = "🎯 到達 TP1 第一目標 (分批停利)" if remain_lots > 0 else "🎯 到達 TP1 (全平)"
+                    self._send_close_order(close_lots, stage, reason)
+                    return
             else:
-                # Single TP (using tp2 if available, else tp1 for backwards compatibility)
-                tp_target = pos.get('tp2', pos['tp1'])
-                if pd.isna(tp_target): tp_target = pos['tp1']
-                is_tp_hit = (high >= tp_target) if pos['direction'] == 'LONG' else (low <= tp_target)
+                tp_target = pos.get("tp2", pos["tp1"])
+                if pd.isna(tp_target):
+                    tp_target = pos["tp1"]
+                is_tp_hit = (high >= tp_target) if pos["direction"] == "LONG" else (low <= tp_target)
                 if is_tp_hit:
-                    remain_lots = pos.get('remaining_lots', total_lots)
-                    self._send_close_order(remain_lots, 'FINAL', "🎯 觸及單一停利目標 (全平)")
+                    remain_lots = int(pos.get("remaining_lots", total_lots))
+                    self._send_close_order(remain_lots, "FINAL", "🎯 觸及單一停利目標 (全平)")
                     return
 
-        # Stage 2: 已於 TP1 平掉一部分且保本
-        elif pos['stage'] == 2 and self.tp_mode == 'two_stage':
+        elif pos["stage"] == 2 and self.tp_mode == "two_stage":
             closed = False
             reason = ""
-            is_volatile = last_bar.get('is_volatile', True)
-            
-            if pos['direction'] == 'LONG':
-                if low <= pos['sl']:
+            if pos["direction"] == "LONG":
+                if low <= pos["sl"]:
                     reason, closed = "🛑 觸及進場保本價", True
-                elif (last_bar['mss_bearish'] or last_bar['sweep_high']) and is_volatile:
+                elif bool(last_bar["mss_bearish"]) or bool(last_bar.get("cisd_bearish", False)) or bool(last_bar["sweep_high"]):
                     reason, closed = "🚨 檢測到反向空頭 SMC 訊號", True
             else:
-                if high >= pos['sl']:
+                if high >= pos["sl"]:
                     reason, closed = "🛑 觸及進場保本價", True
-                elif (last_bar['mss_bullish'] or last_bar['sweep_low']) and is_volatile:
+                elif bool(last_bar["mss_bullish"]) or bool(last_bar.get("cisd_bullish", False)) or bool(last_bar["sweep_low"]):
                     reason, closed = "🚨 檢測到反向多頭 SMC 訊號", True
-                    
-            if closed:
-                remain_lots = pos.get('remaining_lots', total_lots - math.ceil(total_lots / 2))
-                self._send_close_order(remain_lots, 'FINAL', reason)
 
+            if closed:
+                remain_lots = int(pos.get("remaining_lots", total_lots - math.ceil(total_lots / 2)))
+                if remain_lots > 0:
+                    self._send_close_order(remain_lots, "FINAL", reason)
