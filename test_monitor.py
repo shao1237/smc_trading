@@ -592,5 +592,138 @@ class TestAsyncTelegramAndLoggerFormatter(unittest.TestCase):
         self.assertEqual(rec.msg, raw_msg)
 
 
+class TestStage1AccumulationTwoStageSLAndTickExit(unittest.TestCase):
+    """(h) 驗證二度 TP1 損益累加、two_stage SL (sl2==sl1 或直穿 sl2) 全平對齊、以及盤中逐 Tick 即時出場。"""
+
+    def test_tp1_then_addon_then_tp1_accumulates_pnl_stage1(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mon = _make_shioaji_monitor(
+                tmp, mode="mock", entry_mode="market", sl_mode="single", tp_mode="two_stage", add_on_mode=True
+            )
+            mon._place_simulated_2stage_order("LONG", 20000.0, 19980.0, 20040.0, signal_level=1, lots=2)
+            self.assertIsNotNone(mon.active_position)
+
+            # 第一次 TP1 平 1 口
+            mon._send_close_order(1, "TP1", "第一次 TP1")
+            first_pnl = mon.active_position["pnl_stage1"]
+            self.assertGreater(first_pnl, 0.0)
+            self.assertEqual(mon.active_position["stage"], 2)
+            self.assertEqual(mon.active_position["remaining_lots"], 1)
+
+            # 3★ CISD 同向加碼 1 口 -> 重置回 stage 1, signal_level=3, lots=2
+            mon._add_on_position(
+                "LONG", "3★ CISD", 20050.0, 20030.0, 20090.0, "2026-09-18 09:35:00", new_signal_level=3
+            )
+            self.assertEqual(mon.active_position["stage"], 1)
+            self.assertEqual(mon.active_position["signal_level"], 3)
+            self.assertEqual(mon.active_position["lots"], 2)
+            self.assertEqual(mon.active_position["pnl_stage1"], first_pnl)
+
+            # 第二次 TP1 平 1 口 -> pnl_stage1 必須累加而非覆寫
+            mon._send_close_order(1, "TP1", "第二次 TP1")
+            self.assertGreater(mon.active_position["pnl_stage1"], first_pnl)
+
+    def test_two_stage_sl_full_close_when_sl2_equals_sl1_or_pierced(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mon = _make_shioaji_monitor(
+                tmp, mode="mock", entry_mode="market", sl_mode="two_stage", tp_mode="single"
+            )
+            # 1. sl2 == sl1 時觸及停損應一次全平 2 口，不留殘單
+            mon._place_simulated_2stage_order(
+                "LONG", 20000.0, 19980.0, 20040.0, signal_level=2, lots=2, sl2_price=19980.0, tp2_price=20060.0
+            )
+            bar_equal_sl = {
+                "ts": datetime.datetime(2026, 9, 18, 9, 31, 0),
+                "high": 20005.0,
+                "low": 19980.0,
+                "close": 19980.0,
+                "mss_bearish": False,
+                "cisd_bearish": False,
+                "sweep_high": False,
+            }
+            mon._check_position_settlement(bar_equal_sl)
+            self.assertIsNone(mon.active_position)
+
+            # 2. sl2 < sl1 (19950 < 19980)：僅觸及 sl1 (19975) 時平半倉 1 口 (SL1)
+            mon._place_simulated_2stage_order(
+                "LONG", 20000.0, 19980.0, 20040.0, signal_level=2, lots=2, sl2_price=19950.0, tp2_price=20060.0
+            )
+            bar_sl1_only = {
+                "ts": datetime.datetime(2026, 9, 18, 9, 32, 0),
+                "high": 20002.0,
+                "low": 19975.0,
+                "close": 19976.0,
+                "mss_bearish": False,
+                "cisd_bearish": False,
+                "sweep_high": False,
+            }
+            mon._check_position_settlement(bar_sl1_only)
+            self.assertIsNotNone(mon.active_position)
+            self.assertTrue(mon.active_position["sl1_hit"])
+            self.assertEqual(mon.active_position["remaining_lots"], 1)
+
+            # 3. sl2 < sl1 (19950 < 19980)：單根直接殺穿 sl2 (19945 <= 19950) 時一次全平 2 口
+            mon.active_position = None
+            mon._place_simulated_2stage_order(
+                "LONG", 20000.0, 19980.0, 20040.0, signal_level=2, lots=2, sl2_price=19950.0, tp2_price=20060.0
+            )
+            bar_pierce_sl2 = {
+                "ts": datetime.datetime(2026, 9, 18, 9, 33, 0),
+                "high": 20002.0,
+                "low": 19945.0,
+                "close": 19946.0,
+                "mss_bearish": False,
+                "cisd_bearish": False,
+                "sweep_high": False,
+            }
+            mon._check_position_settlement(bar_pierce_sl2)
+            self.assertIsNone(mon.active_position)
+
+    def test_tick_exit_immediate_and_shioaji_unfilled_guard(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. tick_exit_enabled=True：盤中 Tick 觸及停損立即平倉，不需等換分收棒
+            mon_on = _make_shioaji_monitor(
+                tmp, mode="mock", entry_mode="market", sl_mode="single", tp_mode="single", tick_exit_enabled=True
+            )
+            mon_on._place_simulated_2stage_order(
+                "LONG", 20000.0, 19980.0, 20040.0, signal_level=2, lots=2, tp2_price=20060.0
+            )
+            self.assertIsNotNone(mon_on.active_position)
+            mon_on._process_new_tick(19979.0, 5, datetime.datetime(2026, 9, 18, 9, 30, 10))
+            self.assertIsNone(mon_on.active_position)
+
+            # 2. tick_exit_enabled=False：盤中 Tick 觸及停損不平倉，維持至收棒才處理
+            mon_off = _make_shioaji_monitor(
+                tmp, mode="mock", entry_mode="market", sl_mode="single", tp_mode="single", tick_exit_enabled=False
+            )
+            mon_off._place_simulated_2stage_order(
+                "LONG", 20000.0, 19980.0, 20040.0, signal_level=2, lots=2, tp2_price=20060.0
+            )
+            mon_off._process_new_tick(19979.0, 5, datetime.datetime(2026, 9, 18, 9, 30, 10))
+            self.assertIsNotNone(mon_off.active_position)
+
+            # 3. Shioaji 模式下初倉尚未收到成交回報 (entry_filled_lots == 0) 時，逐 Tick 不誤撤在途進場單
+            mon_sj = _make_shioaji_monitor(
+                tmp, mode="shioaji", entry_mode="market", sl_mode="single", tp_mode="single", tick_exit_enabled=True
+            )
+            mon_sj.api = MagicMock()
+            mon_sj.contract = SimpleNamespace(code="MXFR1", name="微台近月")
+            mon_sj.active_position = {
+                "direction": "LONG",
+                "entry_price": 20000.0,
+                "sl": 19980.0,
+                "sl2": 19980.0,
+                "tp1": 20040.0,
+                "tp2": 20060.0,
+                "stage": 1,
+                "lots": 2,
+                "entry_filled_lots": 0,
+                "entry_fill_value": 0.0,
+            }
+            mon_sj._process_new_tick(19975.0, 3, datetime.datetime(2026, 9, 18, 9, 30, 5))
+            self.assertIsNotNone(mon_sj.active_position)
+            mon_sj.api.cancel_order.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

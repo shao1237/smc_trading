@@ -14,6 +14,11 @@ import pandas as pd
 import shioaji as sj
 import shioaji.constant as sc
 
+# 相容 Shioaji SDK 新舊版命名空間：若頂層 shioaji 未匯出常數則自 shioaji.constant 補齊
+for _const_name in ("Action", "OrderType", "FuturesPriceType", "StockPriceType", "QuoteType", "OrderState"):
+    if not hasattr(sj, _const_name) and hasattr(sc, _const_name):
+        setattr(sj, _const_name, getattr(sc, _const_name))
+
 import smc_trader.config as _cfg
 from smc_trader.config import (
     ATR_MULT,
@@ -189,6 +194,7 @@ class LiveMonitor:
         min_signal_level: Optional[int] = None,
         balance_file: Optional[str] = None,
         rolling_cache_file: Optional[str] = None,
+        tick_exit_enabled: bool = True,
     ):
         self.time_filter = time_filter
         start_h, start_m = map(int, ENTRY_WINDOW_START.split(":"))
@@ -205,6 +211,7 @@ class LiveMonitor:
         self.tp_mode = tp_mode
         self.isq_mode = isq_mode
         self.add_on_mode = add_on_mode
+        self.tick_exit_enabled = bool(tick_exit_enabled)
         self.tp1_rr = float(tp1_rr if tp1_rr is not None else TP1_RR)
         self.default_rr = float(default_rr if default_rr is not None else DEFAULT_RR)
         self.max_pending_bars = int(
@@ -1235,7 +1242,7 @@ class LiveMonitor:
             pos["stage"] = 2
             pos["sl"] = pos.get("real_entry_price", pos["entry_price"])
             pos["sl2"] = pos["sl"]
-            pos["pnl_stage1"] = net_pnl
+            pos["pnl_stage1"] = pos.get("pnl_stage1", 0.0) + net_pnl
             pos["remaining_lots"] = max(0, pos.get("lots", 2) - req_lots)
             self._remove_closed_entry_basis(pos, entry_p, req_lots)
 
@@ -1351,19 +1358,6 @@ class LiveMonitor:
             dt = dt.replace(tzinfo=None)
 
         with self._lock:
-            # 模擬模式下的限價掛單撮合
-            if self.mode == "mock" and self.pending_entry_order is not None:
-                o = self.pending_entry_order
-                if (o["direction"] == "LONG" and price <= o["entry_price"]) or (
-                    o["direction"] == "SHORT" and price >= o["entry_price"]
-                ):
-                    fill_p = float(o["entry_price"])
-                    self._activate_pending_entry_on_deal(fill_p, int(o["lots"]), None)
-                    pos = self.active_position
-                    if pos is not None:
-                        self._send_open_report_if_needed(pos, fill_p)
-                    logger.info(f"✅ [Mock Limit] 限價單已觸發成交: {o['direction']} @ {fill_p}")
-
             self.last_tick_time = datetime.datetime.now()
 
             # 休市與盤後試撮時段 (13:45-15:00, 05:00-08:45)：強制將前盤殘留 K 棒歸檔後離開
@@ -1382,6 +1376,19 @@ class LiveMonitor:
                 )
                 return
 
+            # 模擬模式下的限價掛單撮合
+            if self.mode == "mock" and self.pending_entry_order is not None:
+                o = self.pending_entry_order
+                if (o["direction"] == "LONG" and price <= o["entry_price"]) or (
+                    o["direction"] == "SHORT" and price >= o["entry_price"]
+                ):
+                    fill_p = float(o["entry_price"])
+                    self._activate_pending_entry_on_deal(fill_p, int(o["lots"]), None)
+                    pos = self.active_position
+                    if pos is not None:
+                        self._send_open_report_if_needed(pos, fill_p)
+                    logger.info(f"✅ [Mock Limit] 限價單已觸發成交: {o['direction']} @ {fill_p}")
+
             if self.current_bar_1m is None:
                 self.current_bar_1m = {
                     "ts": bar_ts,
@@ -1392,6 +1399,8 @@ class LiveMonitor:
                     "volume": vol,
                 }
                 logger.info(f"⚡ [開始新 K 線] {bar_ts.strftime('%H:%M:%S')} | 成交價: {C_BOLD}{price}{C_RESET} | 量: {vol}")
+                if self.tick_exit_enabled:
+                    self._check_tick_settlement(price, dt)
             else:
                 cb = self.current_bar_1m
                 if time_step == 60:
@@ -1411,6 +1420,8 @@ class LiveMonitor:
                         end="",
                         flush=True,
                     )
+                    if self.tick_exit_enabled:
+                        self._check_tick_settlement(price, dt)
                 else:
                     print("\n")
                     self._merge_bars_into_history([cb])
@@ -1423,6 +1434,8 @@ class LiveMonitor:
                         "volume": vol,
                     }
                     self._analyze_and_print_state()
+                    if self.tick_exit_enabled:
+                        self._check_tick_settlement(price, dt)
 
     def _cancel_pending_entry_order(self, reason: str) -> None:
         """撤銷尚未成交之限價掛單（shioaji 模式下同步呼叫 api.cancel_order）。"""
@@ -1734,7 +1747,15 @@ class LiveMonitor:
             if direction == pos["direction"]:
                 if self.add_on_mode and pos.get("signal_level") == 1 and signal_level >= 2 and pos.get("addon_count", 0) == 0:
                     self._add_on_position(
-                        direction, signal_tg_name, entry_price, sl_price, tp1_price, dt_str, sl2_price, tp2_price
+                        direction,
+                        signal_tg_name,
+                        entry_price,
+                        sl_price,
+                        tp1_price,
+                        dt_str,
+                        sl2_price,
+                        tp2_price,
+                        new_signal_level=signal_level,
                     )
                 else:
                     logger.info(
@@ -1771,6 +1792,7 @@ class LiveMonitor:
         dt_str: str,
         sl2_price: Optional[float] = None,
         tp2_price: Optional[float] = None,
+        new_signal_level: int = 2,
     ):
         """1★ 持倉收到 2★+ 同向訊號時加碼 1 口，修正 SL1/TP1 狀態並支援失敗回滾。"""
         pos = self.active_position
@@ -1818,7 +1840,7 @@ class LiveMonitor:
         pos["tp1"] = tp1_price
         if tp2_price is not None:
             pos["tp2"] = tp2_price
-        pos["signal_level"] = 2
+        pos["signal_level"] = int(new_signal_level)
 
         sl_int = int(round(sl_price))
         tp_int = int(round(tp1_price))
@@ -2223,88 +2245,144 @@ class LiveMonitor:
             self._on_order_callback(deal_state, msg)
             return True
 
-    def _check_position_settlement(self, last_bar: Dict[str, Any]):
-        """即時檢查持倉之當沖強平、SL1/SL2 停損、TP1 分批停利與 Stage 2 保護性出場。"""
+    def _evaluate_price_exits(
+        self, high: float, low: float, ref_dt: datetime.datetime, is_tick: bool = False
+    ) -> bool:
+        """檢查並執行價格與時段觸發之平倉（ISQ、SL2/SL1、TP1/單一TP、Stage 2 保本價）。
+        若已觸發平倉或無須後續結構檢查則回傳 True；若為 Stage 2 且未觸及保本價則回傳 False 供收棒檢查反向結構。
+        """
         pos = self.active_position
         if pos is None or "pending_close" in pos:
-            return
+            return True
+
+        if is_tick:
+            if self.mode == "shioaji" and int(pos.get("entry_filled_lots", 0) or 0) <= 0:
+                return True
+            if pos.get("pending_addon") is not None:
+                return True
 
         if self.isq_mode:
-            bar_time = last_bar["ts"].time()
+            bar_time = ref_dt.time() if hasattr(ref_dt, "time") else ref_dt
             bar_sec = bar_time.hour * 3600 + bar_time.minute * 60 + bar_time.second
             if self.isq_start_sec <= bar_sec <= self.isq_end_sec:
-                close_lots = pos.get("remaining_lots", pos.get("lots", 0))
+                close_lots = int(pos.get("remaining_lots", pos.get("lots", 0)))
                 if close_lots > 0:
                     self._send_close_order(
                         close_lots,
                         "FINAL",
                         f"⏰ 當沖強制平倉 ({INTRADAY_EXIT_START}-{INTRADAY_EXIT_END})",
                     )
-                return
+                return True
 
-        high = float(last_bar["high"])
-        low = float(last_bar["low"])
         total_lots = int(pos.get("lots", 2))
+        is_long = pos["direction"] == "LONG"
 
         if pos["stage"] == 1:
+            has_sl2 = (
+                self.sl_mode == "two_stage"
+                and pos.get("sl2") is not None
+                and not pd.isna(pos["sl2"])
+            )
+            has_distinct_sl2 = has_sl2 and not math.isclose(
+                float(pos["sl2"]), float(pos["sl"]), abs_tol=1e-9
+            )
+
             if not pos.get("sl1_hit", False):
-                is_sl_hit = (low <= pos["sl"]) if pos["direction"] == "LONG" else (high >= pos["sl"])
+                is_sl_hit = (low <= pos["sl"]) if is_long else (high >= pos["sl"])
                 if is_sl_hit:
-                    if self.sl_mode == "two_stage" and pos.get("sl2") is not None and not np.isnan(pos["sl2"]):
+                    is_sl2_also_hit = (
+                        ((low <= pos["sl2"]) if is_long else (high >= pos["sl2"]))
+                        if has_distinct_sl2
+                        else True
+                    )
+                    if has_distinct_sl2 and not is_sl2_also_hit:
                         close_lots = math.ceil(total_lots / 2)
                         if close_lots >= total_lots:
                             self._send_close_order(total_lots, "SL", "🛑 觸及 SL 停損價 (部位不足，全數停損)")
                         else:
                             pos["sl1_hit"] = True
                             self._send_close_order(close_lots, "SL1", "🛑 觸及 SL1 停損價 (分批停損)")
-                        return
-                    self._send_close_order(total_lots, "SL", "🛑 觸及 SL 停損價")
-                    return
+                        return True
+                    reason = (
+                        "🛑 觸及 SL2 停損價 (全數停損)"
+                        if (has_distinct_sl2 and is_sl2_also_hit)
+                        else "🛑 觸及 SL 停損價"
+                    )
+                    self._send_close_order(total_lots, "SL", reason)
+                    return True
             else:
-                if self.sl_mode == "two_stage" and pos.get("sl2") is not None and not np.isnan(pos["sl2"]):
-                    is_sl2_hit = (low <= pos["sl2"]) if pos["direction"] == "LONG" else (high >= pos["sl2"])
+                if has_sl2:
+                    is_sl2_hit = (low <= pos["sl2"]) if is_long else (high >= pos["sl2"])
                     if is_sl2_hit:
                         remain_lots = int(pos.get("remaining_lots", total_lots - math.ceil(total_lots / 2)))
                         if remain_lots > 0:
                             self._send_close_order(remain_lots, "FINAL", "🛑 觸及 SL2 停損價 (最終停損)")
-                        return
+                        return True
 
             if self.tp_mode == "two_stage":
-                is_tp1_hit = (high >= pos["tp1"]) if pos["direction"] == "LONG" else (low <= pos["tp1"])
+                is_tp1_hit = (high >= pos["tp1"]) if is_long else (low <= pos["tp1"])
                 if is_tp1_hit:
                     if pos.get("sl1_hit", False):
                         remain_lots = int(pos.get("remaining_lots", total_lots - math.ceil(total_lots / 2)))
                         if remain_lots > 0:
                             self._send_close_order(remain_lots, "FINAL", "🎯 觸及 TP1 目標 (剩餘部位全平)")
-                        return
+                        return True
                     close_lots = math.ceil(total_lots / 2)
                     remain_lots = total_lots - close_lots
                     stage = "FINAL" if remain_lots <= 0 else "TP1"
                     reason = "🎯 到達 TP1 第一目標 (分批停利)" if remain_lots > 0 else "🎯 到達 TP1 (全平)"
                     self._send_close_order(close_lots, stage, reason)
-                    return
+                    return True
             else:
                 tp_target = pos.get("tp2", pos["tp1"])
                 if pd.isna(tp_target):
                     tp_target = pos["tp1"]
-                is_tp_hit = (high >= tp_target) if pos["direction"] == "LONG" else (low <= tp_target)
+                is_tp_hit = (high >= tp_target) if is_long else (low <= tp_target)
                 if is_tp_hit:
                     remain_lots = int(pos.get("remaining_lots", total_lots))
-                    self._send_close_order(remain_lots, "FINAL", "🎯 觸及單一停利目標 (全平)")
-                    return
+                    if remain_lots > 0:
+                        self._send_close_order(remain_lots, "FINAL", "🎯 觸及單一停利目標 (全平)")
+                    return True
+            return True
 
-        elif pos["stage"] == 2 and self.tp_mode == "two_stage":
+        if pos["stage"] == 2 and self.tp_mode == "two_stage":
+            is_be_hit = (low <= pos["sl"]) if is_long else (high >= pos["sl"])
+            if is_be_hit:
+                remain_lots = int(pos.get("remaining_lots", total_lots - math.ceil(total_lots / 2)))
+                if remain_lots > 0:
+                    self._send_close_order(remain_lots, "FINAL", "🛑 觸及進場保本價")
+                return True
+            return False
+
+        return True
+
+    def _check_tick_settlement(self, price: float, dt: datetime.datetime) -> None:
+        """盤中逐 Tick 檢查持倉是否觸及 SL1/SL2、TP1/單一TP、保本點或 ISQ 時段。"""
+        self._evaluate_price_exits(high=price, low=price, ref_dt=dt, is_tick=True)
+
+    def _check_position_settlement(self, last_bar: Dict[str, Any]):
+        """即時檢查持倉之當沖強平、SL1/SL2 停損、TP1 分批停利與 Stage 2 保護性出場。"""
+        if self._evaluate_price_exits(
+            high=float(last_bar["high"]),
+            low=float(last_bar["low"]),
+            ref_dt=last_bar["ts"],
+            is_tick=False,
+        ):
+            return
+
+        pos = self.active_position
+        if pos is None or "pending_close" in pos:
+            return
+
+        total_lots = int(pos.get("lots", 2))
+        if pos["stage"] == 2 and self.tp_mode == "two_stage":
             closed = False
             reason = ""
             if pos["direction"] == "LONG":
-                if low <= pos["sl"]:
-                    reason, closed = "🛑 觸及進場保本價", True
-                elif bool(last_bar["mss_bearish"]) or bool(last_bar.get("cisd_bearish", False)) or bool(last_bar["sweep_high"]):
+                if bool(last_bar["mss_bearish"]) or bool(last_bar.get("cisd_bearish", False)) or bool(last_bar["sweep_high"]):
                     reason, closed = "🚨 檢測到反向空頭 SMC 訊號", True
             else:
-                if high >= pos["sl"]:
-                    reason, closed = "🛑 觸及進場保本價", True
-                elif bool(last_bar["mss_bullish"]) or bool(last_bar.get("cisd_bullish", False)) or bool(last_bar["sweep_low"]):
+                if bool(last_bar["mss_bullish"]) or bool(last_bar.get("cisd_bullish", False)) or bool(last_bar["sweep_low"]):
                     reason, closed = "🚨 檢測到反向多頭 SMC 訊號", True
 
             if closed:
