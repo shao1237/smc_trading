@@ -1,6 +1,7 @@
 import sys
 import os
-sys.path.insert(0, r'D:\Antigravity\smc-trading')
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from smc_trader.config import INITIAL_CAPITAL, DEFAULT_RR, MAX_SL_POINTS, SWING_WINDOW_5M, SWING_WINDOW_1M, VOLUME_MA_PERIOD, VOLUME_MULT, ATR_MULT
 from smc_trader.data_provider import ShioajiDataProvider, resample_to_5m
 from smc_trader.smc_detector import SMCDetector

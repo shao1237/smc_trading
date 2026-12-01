@@ -402,7 +402,32 @@ class SMCDetector:
         rollover_1m_arr = rollover_1m.values
         last_rollover_1m_idx = 0
 
-        for i in range(len(df_1m)):
+        n = len(df_1m)
+        sweep_low_arr = np.zeros(n, dtype=bool)
+        sweep_high_arr = np.zeros(n, dtype=bool)
+        mss_bullish_arr = np.zeros(n, dtype=bool)
+        mss_bearish_arr = np.zeros(n, dtype=bool)
+        cisd_bullish_arr = np.zeros(n, dtype=bool)
+        cisd_bearish_arr = np.zeros(n, dtype=bool)
+
+        bullish_ob_low_arr = np.full(n, np.nan)
+        bullish_ob_high_arr = np.full(n, np.nan)
+        bearish_ob_low_arr = np.full(n, np.nan)
+        bearish_ob_high_arr = np.full(n, np.nan)
+        bullish_fvg_low_arr = np.full(n, np.nan)
+        bullish_fvg_high_arr = np.full(n, np.nan)
+        bearish_fvg_low_arr = np.full(n, np.nan)
+        bearish_fvg_high_arr = np.full(n, np.nan)
+        confirmed_sh_1m_arr = np.full(n, np.nan)
+        confirmed_sl_1m_arr = np.full(n, np.nan)
+        leg_high_1m_arr = np.full(n, np.nan)
+        leg_low_1m_arr = np.full(n, np.nan)
+
+        ts_series = df_1m['ts']
+        secs = (ts_series - ts_series.dt.normalize()).dt.total_seconds().values
+        cisd_time_valid = (secs >= 9 * 3600) & (secs <= 11 * 3600)
+
+        for i in range(n):
             # 結算換月時重置 1M 結構與既有 OB，避免舊合約價格污染新合約
             if rollover_1m_arr[i]:
                 last_sh_1m = np.nan
@@ -430,18 +455,18 @@ class SMCDetector:
             # 2. 檢測 FVG (第 i 根，看 i-2 與 i 之間的缺口)
             # 多頭 FVG: i-2 的 High < i 的 Low
             if i >= last_rollover_1m_idx + 2 and highs[i-2] < lows[i]:
-                df_1m.at[i, 'bullish_fvg_low'] = highs[i-2]
-                df_1m.at[i, 'bullish_fvg_high'] = lows[i]
+                bullish_fvg_low_arr[i] = highs[i-2]
+                bullish_fvg_high_arr[i] = lows[i]
             
             # 空頭 FVG: i-2 的 Low > i 的 High
             if i >= last_rollover_1m_idx + 2 and lows[i-2] > highs[i]:
-                df_1m.at[i, 'bearish_fvg_low'] = highs[i]
-                df_1m.at[i, 'bearish_fvg_high'] = lows[i-2]
+                bearish_fvg_low_arr[i] = highs[i]
+                bearish_fvg_high_arr[i] = lows[i-2]
 
             # 3. 檢測 Liquidity Sweep (流動性掠奪)
             # Sweep Low: 最低點跌破已確認的 1M Swing Low，但實體收盤收在 Swing Low 之上
             if not np.isnan(last_sl_1m) and lows[i] < last_sl_1m and closes[i] >= last_sl_1m:
-                df_1m.at[i, 'sweep_low'] = True
+                sweep_low_arr[i] = True
                 sweep_low_active = True
                 sweep_low_idx = i
                 # [FIX] 鎖定插針本身觸及的最低價(lows[i])，而不是被掃的舊參考值——
@@ -451,7 +476,7 @@ class SMCDetector:
 
             # Sweep High: 最高點漲破已確認的 1M Swing High，但實體收盤收在 Swing High 之下
             if not np.isnan(last_sh_1m) and highs[i] > last_sh_1m and closes[i] <= last_sh_1m:
-                df_1m.at[i, 'sweep_high'] = True
+                sweep_high_arr[i] = True
                 sweep_high_active = True
                 sweep_high_idx = i
                 if np.isnan(leg_high_1m) or highs[i] > leg_high_1m:
@@ -466,10 +491,10 @@ class SMCDetector:
                 sweep_high_active = False
                 leg_high_1m = np.nan
 
-            df_1m.at[i, 'confirmed_sh_1m'] = last_sh_1m
-            df_1m.at[i, 'confirmed_sl_1m'] = last_sl_1m
-            df_1m.at[i, 'leg_high_1m'] = leg_high_1m
-            df_1m.at[i, 'leg_low_1m'] = leg_low_1m
+            confirmed_sh_1m_arr[i] = last_sh_1m
+            confirmed_sl_1m_arr[i] = last_sl_1m
+            leg_high_1m_arr[i] = leg_high_1m
+            leg_low_1m_arr[i] = leg_low_1m
 
             # 3.6 「乾淨突破」歸零：即使沒有正式的 sweep_low_active/sweep_high_active，
             # 只要收盤價站上前高/跌破前低，代表這一段已經翻頁，舊的 leg 錨點對之後
@@ -489,12 +514,12 @@ class SMCDetector:
             # 4. 檢測 MSS / CHoCH (結構轉換)
             # Bullish MSS: 當 sweep_low_active 且實體收盤價突破「在此之前已確認」的 1M Swing High
             if sweep_low_active and not np.isnan(last_sh_1m) and closes[i] > last_sh_1m:
-                df_1m.at[i, 'mss_bullish'] = True
+                mss_bullish_arr[i] = True
                 sweep_low_active = False # 重設
                 
                 # [FIX] 只重置多方自己的 leg_low_1m（已轉為用 OB 當主要參考）；
                 # 不要連帶重置 leg_high_1m——那是空方獨立的狀態，跟這次多方 MSS 無關。
-                # 也不覆寫本根 df_1m.at[i,'leg_low_1m']（上面已寫入正確值，monitor.py
+                # 也不覆寫本根 leg_low_1m_arr[i]（上面已寫入正確值，monitor.py
                 # 要靠它算 SL2），只重置變數讓下一根開始才是 NaN。
                 leg_low_1m = np.nan
                 
@@ -516,7 +541,7 @@ class SMCDetector:
 
             # Bearish MSS: 當 sweep_high_active 且實體收盤價跌破「在此之前已確認」的 1M Swing Low
             if sweep_high_active and not np.isnan(last_sl_1m) and closes[i] < last_sl_1m:
-                df_1m.at[i, 'mss_bearish'] = True
+                mss_bearish_arr[i] = True
                 sweep_high_active = False # 重設
                 
                 # [FIX] 同上，只重置空方自己的 leg_high_1m，不連帶動到 leg_low_1m
@@ -538,14 +563,13 @@ class SMCDetector:
                 new_bearish_ob = (ob_low, ob_high)
 
             # 5. 檢測 CISD (價格交付改變) — 必須在舊 OB 被 mitigation 清空前先對既有對立 OB 判定
-            bar_time = df_1m['ts'].iloc[i].time()
-            is_cisd_time_valid = (datetime.time(9, 0) <= bar_time <= datetime.time(11, 0))
+            is_cisd_time_valid = cisd_time_valid[i]
 
             # Bullish CISD: 實體收盤突破既有對立 (Bearish) OB 上緣，且伴隨爆量與多頭 FVG 形成
             if prev_bearish_ob is not None and closes[i] > prev_bearish_ob[1]:
                 has_bullish_fvg = (i >= last_rollover_1m_idx + 2 and highs[i-2] < lows[i])
                 if is_vol_spike[i] and has_bullish_fvg and is_cisd_time_valid:
-                    df_1m.at[i, 'cisd_bullish'] = True
+                    cisd_bullish_arr[i] = True
                     # 重新定義新的強勢 Bullish OB：為此次引發 CISD 突破的爆量陽線之前的那根陰線
                     ob_low, ob_high = np.nan, np.nan
                     for idx in range(i, max(last_rollover_1m_idx - 1, i - 5), -1):
@@ -560,7 +584,7 @@ class SMCDetector:
             if prev_bullish_ob is not None and closes[i] < prev_bullish_ob[0]:
                 has_bearish_fvg = (i >= last_rollover_1m_idx + 2 and lows[i-2] > highs[i])
                 if is_vol_spike[i] and has_bearish_fvg and is_cisd_time_valid:
-                    df_1m.at[i, 'cisd_bearish'] = True
+                    cisd_bearish_arr[i] = True
                     # 重新定義新的強勢 Bearish OB
                     ob_low, ob_high = np.nan, np.nan
                     for idx in range(i, max(last_rollover_1m_idx - 1, i - 5), -1):
@@ -582,12 +606,31 @@ class SMCDetector:
             elif last_bearish_ob is not None and highs[i] > last_bearish_ob[1]:
                 last_bearish_ob = None
 
-            # 7. 將當根最終有效 OB 記錄到 DataFrame 中
+            # 7. 將當根最終有效 OB 記錄到預配置陣列中
             if last_bullish_ob is not None:
-                df_1m.at[i, 'bullish_ob_low'] = last_bullish_ob[0]
-                df_1m.at[i, 'bullish_ob_high'] = last_bullish_ob[1]
+                bullish_ob_low_arr[i] = last_bullish_ob[0]
+                bullish_ob_high_arr[i] = last_bullish_ob[1]
             if last_bearish_ob is not None:
-                df_1m.at[i, 'bearish_ob_low'] = last_bearish_ob[0]
-                df_1m.at[i, 'bearish_ob_high'] = last_bearish_ob[1]
+                bearish_ob_low_arr[i] = last_bearish_ob[0]
+                bearish_ob_high_arr[i] = last_bearish_ob[1]
+
+        df_1m['sweep_low'] = sweep_low_arr
+        df_1m['sweep_high'] = sweep_high_arr
+        df_1m['mss_bullish'] = mss_bullish_arr
+        df_1m['mss_bearish'] = mss_bearish_arr
+        df_1m['bullish_ob_low'] = bullish_ob_low_arr
+        df_1m['bullish_ob_high'] = bullish_ob_high_arr
+        df_1m['bearish_ob_low'] = bearish_ob_low_arr
+        df_1m['bearish_ob_high'] = bearish_ob_high_arr
+        df_1m['bullish_fvg_low'] = bullish_fvg_low_arr
+        df_1m['bullish_fvg_high'] = bullish_fvg_high_arr
+        df_1m['bearish_fvg_low'] = bearish_fvg_low_arr
+        df_1m['bearish_fvg_high'] = bearish_fvg_high_arr
+        df_1m['cisd_bullish'] = cisd_bullish_arr
+        df_1m['cisd_bearish'] = cisd_bearish_arr
+        df_1m['confirmed_sh_1m'] = confirmed_sh_1m_arr
+        df_1m['confirmed_sl_1m'] = confirmed_sl_1m_arr
+        df_1m['leg_high_1m'] = leg_high_1m_arr
+        df_1m['leg_low_1m'] = leg_low_1m_arr
 
         return df_1m

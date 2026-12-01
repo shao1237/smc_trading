@@ -1,9 +1,62 @@
-import pandas as pd
-import numpy as np
+import datetime
+import inspect
+import os
+import tempfile
+import time
+from pathlib import Path
 from types import SimpleNamespace
-from smc_trader.smc_detector import SMCDetector
-from smc_trader.data_provider import normalize_1m_timestamps, resample_to_5m, resolve_shioaji_contract
+from unittest.mock import patch
+
+import numpy as np
+import pandas as pd
+
+import smc_trader.stats_validator as sv_mod
 from smc_trader.backtester import Backtester
+from smc_trader.data_provider import normalize_1m_timestamps, resample_to_5m, resolve_shioaji_contract
+from smc_trader.monitor import LiveMonitor
+from smc_trader.smc_detector import SMCDetector
+from smc_trader.stats_validator import StatsValidator
+
+
+def _make_detector_golden_input(days: int = 5) -> pd.DataFrame:
+    """產生確定性 1M 模擬 K 線資料供 golden 比對與效能測試。"""
+    rng = np.random.default_rng(777)
+    trading_days = pd.bdate_range("2026-07-06", periods=days)
+    ts_chunks = [
+        pd.date_range(day + pd.Timedelta(hours=8, minutes=45), periods=300, freq="1min")
+        for day in trading_days
+    ]
+    ts = pd.DatetimeIndex(np.concatenate([c.values for c in ts_chunks]))
+    n = len(ts)
+
+    steps = rng.normal(0.0, 12.0, size=n)
+    closes = 20000.0 + np.cumsum(steps)
+    opens = np.empty(n, dtype=float)
+    opens[0] = 20000.0
+    opens[1:] = closes[:-1]
+    highs = np.maximum(opens, closes) + np.abs(rng.normal(0.0, 5.0, size=n))
+    lows = np.minimum(opens, closes) - np.abs(rng.normal(0.0, 5.0, size=n))
+
+    volumes = np.clip(300.0 + rng.normal(0.0, 40.0, size=n), 50.0, None)
+    spike_mask = rng.random(n) < 0.08
+    volumes[spike_mask] *= rng.uniform(5.0, 10.0, size=int(spike_mask.sum()))
+
+    return pd.DataFrame({
+        "ts": ts,
+        "open": opens,
+        "high": highs,
+        "low": lows,
+        "close": closes,
+        "volume": np.round(volumes).astype(int),
+    })
+
+
+def _run_detector_pipeline(df_1m: pd.DataFrame) -> pd.DataFrame:
+    """使用預設 SMCDetector 執行 5M 結構與 1M 訊號完整管線。"""
+    detector = SMCDetector()
+    df_5m = resample_to_5m(df_1m)
+    df_5m_proc = detector.process_5m_structure(df_5m)
+    return detector.process_1m_signals(df_1m, df_5m_proc)
 
 def test_smc_detection():
     print("開始驗證 SMC 檢測演算法...")
@@ -259,6 +312,136 @@ def test_detect_swings_non_zero_slice_index():
     print("   [PASS] 切片不越界且 MXFR1 拒絕退回 TXF")
 
 
+def _make_isolated_monitor(tmp_dir: str, **kwargs) -> LiveMonitor:
+    """建立不連線、使用臨時隔離餘額檔與快取檔的 LiveMonitor 實例。"""
+    bal_path = os.path.join(tmp_dir, f"balance_{kwargs.get('mode', 'mock')}.json")
+    cache_path = os.path.join(tmp_dir, "rolling_cache.csv")
+    with patch.object(LiveMonitor, "_init_history", return_value=None):
+        mon = LiveMonitor(
+            mode=kwargs.pop("mode", "mock"),
+            api_key="test_key",
+            secret_key="test_secret",
+            balance_file=bal_path,
+            rolling_cache_file=cache_path,
+            **kwargs,
+        )
+    mon.history_1m = []
+    return mon
+
+
+def test_tick_level_sl_tp():
+    print("-> 驗證 LiveMonitor Tick-level 停損/停利與保本出場觸發:")
+    with tempfile.TemporaryDirectory() as tmp:
+        # 情境 A：兩階段停利 + 單一停損，驗證未觸及保留 -> TP1 轉 stage 2 保本 -> 觸及保本全平
+        mon_a = _make_isolated_monitor(
+            tmp,
+            mode="mock",
+            entry_mode="market",
+            sl_mode="single",
+            tp_mode="two_stage",
+            tick_exit_enabled=True,
+        )
+        mon_a._place_simulated_2stage_order(
+            "LONG", 20000.0, 19980.0, 20040.0, signal_level=2, lots=2, tp2_price=20060.0
+        )
+        assert mon_a.active_position is not None
+        assert mon_a.active_position["stage"] == 1
+        assert mon_a.active_position["lots"] == 2
+
+        mon_a._process_new_tick(20010.0, 5, datetime.datetime(2026, 9, 18, 9, 30, 1))
+        assert mon_a.active_position is not None
+        assert mon_a.active_position["stage"] == 1
+        assert mon_a.active_position["lots"] == 2
+        assert mon_a.active_position["sl"] == 19980.0
+
+        mon_a._process_new_tick(20041.0, 5, datetime.datetime(2026, 9, 18, 9, 30, 2))
+        assert mon_a.active_position is not None
+        assert mon_a.active_position["stage"] == 2
+        assert mon_a.active_position["remaining_lots"] == 1
+        assert mon_a.active_position["sl"] == 20000.0
+
+        mon_a._process_new_tick(19999.0, 5, datetime.datetime(2026, 9, 18, 9, 30, 3))
+        assert mon_a.active_position is None
+
+        # 情境 B：單一停利 + 單一停損空單，盤中 Tick 觸及停損立即全平
+        mon_b = _make_isolated_monitor(
+            tmp,
+            mode="mock",
+            entry_mode="market",
+            sl_mode="single",
+            tp_mode="single",
+            tick_exit_enabled=True,
+        )
+        mon_b._place_simulated_2stage_order(
+            "SHORT", 20000.0, 20020.0, 19960.0, signal_level=2, lots=2, tp2_price=19940.0
+        )
+        assert mon_b.active_position is not None
+        mon_b._process_new_tick(20021.0, 5, datetime.datetime(2026, 9, 18, 9, 30, 20))
+        assert mon_b.active_position is None
+    print("   [PASS] Tick-level TP1 分批保本與 SL 即時出場正確")
+
+
+def test_wfa_backtester_integration():
+    print("-> 驗證 StatsValidator.run_walk_forward() 直接整合 Backtester:")
+    periods = 400
+    ts = pd.date_range("2026-01-01 09:00:00", periods=periods, freq="min")
+    prices = 20000.0 + np.sin(np.linspace(0, 24 * np.pi, periods)) * 120.0
+    df = pd.DataFrame({
+        "ts": ts,
+        "open": prices,
+        "high": prices + 15.0,
+        "low": prices - 15.0,
+        "close": prices + 5.0,
+        "volume": np.full(periods, 100.0),
+    })
+    sv = StatsValidator(point_value=50.0, slippage=2.0, commission=20.0)
+
+    with patch.object(sv_mod, "Backtester", wraps=sv_mod.Backtester) as spy:
+        wfa = sv.run_walk_forward(
+            df,
+            num_folds=3,
+            backtester_kwargs={"entry_mode": "market", "time_filter": False, "isq_mode": False},
+            tp1_candidates=[2.0],
+            rr_candidates=[3.5, 4.8],
+        )
+
+    assert len(wfa["folds"]) > 0, "至少應產生 1 個有效的 WFA fold"
+    expected_calls = len(wfa["folds"]) * (1 * 2 + 1)
+    assert spy.call_count == expected_calls, f"預期呼叫 Backtester {expected_calls} 次，實際 {spy.call_count}"
+
+    param_pairs = set()
+    for call in spy.call_args_list:
+        kw = call.kwargs
+        assert kw["point_value"] == 50.0
+        assert kw["slippage"] == 2.0
+        assert kw["commission"] == 20.0
+        param_pairs.add((kw["tp1_rr"], kw["default_rr"]))
+
+    assert (2.0, 3.5) in param_pairs and (2.0, 4.8) in param_pairs
+    assert "run_custom_engine" not in inspect.getsource(StatsValidator)
+    print(f"   [PASS] WFA 整合 Backtester 成功 (folds={len(wfa['folds'])}, calls={spy.call_count})")
+
+
+def test_detector_performance_and_correctness():
+    print("-> 驗證 SMCDetector NumPy 陣列預配置後之數值一致性與效能:")
+    golden_path = Path(__file__).parent / "tests_data" / "smc_1m_signals_golden.pkl"
+    assert golden_path.exists(), f"找不到 golden fixture: {golden_path}"
+    golden = pd.read_pickle(golden_path)
+
+    df_1m = _make_detector_golden_input()
+    t0 = time.perf_counter()
+    res = _run_detector_pipeline(df_1m)
+    elapsed = time.perf_counter() - t0
+
+    pd.testing.assert_frame_equal(res, golden)
+    assert res["sweep_low"].any() and res["sweep_high"].any(), "golden 資料應包含多空 Sweep 訊號"
+    assert res["mss_bullish"].any() and res["mss_bearish"].any(), "golden 資料應包含多空 MSS 訊號"
+    assert res["bullish_fvg_low"].notna().any() and res["bearish_fvg_low"].notna().any(), "golden 資料應包含多空 FVG"
+    assert res["bullish_ob_low"].notna().any() and res["bearish_ob_low"].notna().any(), "golden 資料應包含多空 OB"
+    assert elapsed < 5.0, f"1,500 根 1M 管線耗時 {elapsed:.3f}s 超過 5.0s 上限"
+    print(f"   [PASS] Golden 完全一致，1,500 根耗時={elapsed:.4f}s")
+
+
 if __name__ == "__main__":
     test_smc_detection()
     test_time_filter_seconds_precision()
@@ -266,3 +449,6 @@ if __name__ == "__main__":
     test_5m_bos_direct_reversal_unlocks_opposing_bos()
     test_normalize_1m_timestamps_and_resample()
     test_detect_swings_non_zero_slice_index()
+    test_tick_level_sl_tp()
+    test_wfa_backtester_integration()
+    test_detector_performance_and_correctness()

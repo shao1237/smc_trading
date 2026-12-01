@@ -28,7 +28,10 @@ VOLUME_MULT = 1.3         # 爆量判定倍數 (目前 K 棒成交量 / 均線�
 
 # --- 回測參數設定 ---
 INITIAL_CAPITAL = 1000000.0  # 初始資金：1,000,000 NTD
-FUTURES_POINT_VALUE = 50.0   # 台指期小台每點價值：50 NTD (大台為 200，此處預設為小台)
+FUTURES_POINT_VALUE = 50.0   # 台指期小台 MTX 每點價值：50 NTD（預設）
+BIG_TX_POINT_VALUE = 200.0     # 大台 TX 每點價值
+MICRO_TX_POINT_VALUE = 10.0    # 微台 TMF 每點價值
+MAX_GAP_FILTER_POINTS = 300.0  # 極端跳空過濾點數門檻
 SLIPPAGE_POINTS = 2.0        # 每筆交易單邊滑價點數 (來回共 4 點)
 COMMISSION_FEE = 20.0        # 每筆交易單邊手續費 NTD (小台來回預估共 40 元)
 FUTURES_TAX_RATE = 0.00002   # 期貨交易稅稅率 (單邊十萬分之二，買賣各課徵一次)
