@@ -724,6 +724,141 @@ class TestStage1AccumulationTwoStageSLAndTickExit(unittest.TestCase):
             self.assertIsNotNone(mon_sj.active_position)
             mon_sj.api.cancel_order.assert_not_called()
 
+    def test_partial_fill_sl1_and_tp1_no_residual_position(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # Case A: Shioaji 目標 2 口僅成交 1 口，觸及 SL1 應全數以 SL 平倉，無殘留部位
+            mon_sl = _make_shioaji_monitor(tmp, mode="shioaji", entry_mode="market", sl_mode="two_stage", tp_mode="two_stage")
+            mon_sl.api = MagicMock()
+            mon_sl.contract = SimpleNamespace(code="MXFR1", name="小台近月")
+            mon_sl.api.Order.return_value = MagicMock()
+            mon_sl.api.place_order.return_value = SimpleNamespace(order=SimpleNamespace(id="c_sl"))
+            mon_sl.active_position = {
+                "direction": "LONG", "entry_price": 22000.0, "real_entry_price": 22000.0,
+                "sl": 21980.0, "sl2": 21950.0, "sl1_hit": False, "tp1": 22040.0, "tp2": 22060.0,
+                "stage": 1, "lots": 2, "target_lots": 2, "entry_filled_lots": 1, "entry_fill_value": 22000.0,
+                "entry_trade": SimpleNamespace(order=SimpleNamespace(id="e_sl")),
+            }
+            mon_sl._evaluate_price_exits(high=22000.0, low=21979.0, ref_dt=datetime.datetime(2026, 9, 18, 9, 35, 0), is_tick=True)
+            self.assertEqual(mon_sl.active_position["pending_close"]["req_lots"], 1)
+            self.assertEqual(mon_sl.active_position["pending_close"]["stage_type"], "SL")
+            mon_sl._on_order_callback(sj.OrderState.FuturesDeal, {"action": "Sell", "price": 21979.0, "quantity": 1})
+            self.assertIsNone(mon_sl.active_position)
+
+            # Case B: Shioaji 目標 2 口僅成交 1 口，觸及 TP1 應以 FINAL 全平，無殘留部位
+            mon_tp = _make_shioaji_monitor(tmp, mode="shioaji", entry_mode="market", sl_mode="two_stage", tp_mode="two_stage")
+            mon_tp.api = MagicMock()
+            mon_tp.contract = SimpleNamespace(code="MXFR1", name="小台近月")
+            mon_tp.api.Order.return_value = MagicMock()
+            mon_tp.api.place_order.return_value = SimpleNamespace(order=SimpleNamespace(id="c_tp"))
+            mon_tp.active_position = {
+                "direction": "LONG", "entry_price": 22000.0, "real_entry_price": 22000.0,
+                "sl": 21980.0, "sl2": 21950.0, "sl1_hit": False, "tp1": 22040.0, "tp2": 22060.0,
+                "stage": 1, "lots": 2, "target_lots": 2, "entry_filled_lots": 1, "entry_fill_value": 22000.0,
+                "entry_trade": SimpleNamespace(order=SimpleNamespace(id="e_tp")),
+            }
+            mon_tp._evaluate_price_exits(high=22041.0, low=22000.0, ref_dt=datetime.datetime(2026, 9, 18, 9, 36, 0), is_tick=True)
+            self.assertEqual(mon_tp.active_position["pending_close"]["req_lots"], 1)
+            self.assertEqual(mon_tp.active_position["pending_close"]["stage_type"], "FINAL")
+            mon_tp._on_order_callback(sj.OrderState.FuturesDeal, {"action": "Sell", "price": 22041.0, "quantity": 1})
+            self.assertIsNone(mon_tp.active_position)
+
+            # Case C: 直接進入 _process_settlement_deal (SL1/TP1) 且實得口數歸零時也必須清空 active_position
+            for st in ("SL1", "TP1"):
+                mon_d = _make_shioaji_monitor(tmp, mode="shioaji", entry_mode="market", sl_mode="two_stage", tp_mode="two_stage")
+                mon_d.active_position = {
+                    "direction": "LONG", "entry_price": 22000.0, "real_entry_price": 22000.0,
+                    "sl": 21980.0, "sl2": 21950.0, "tp1": 22040.0, "stage": 1,
+                    "lots": 2, "entry_filled_lots": 1, "entry_fill_value": 22000.0,
+                }
+                mon_d._process_settlement_deal(22010.0, {"req_lots": 1, "stage_type": st, "reason": f"test_{st}"})
+                self.assertIsNone(mon_d.active_position)
+
+    def test_mock_limit_fill_on_new_bar_first_tick_not_settled_by_prev_bar(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mon = _make_shioaji_monitor(tmp, mode="mock", entry_mode="limit", sl_mode="single", tp_mode="single", tick_exit_enabled=True)
+            # 舊 K 棒曾有極低點 19950（低於新多單 SL=19980）
+            mon.current_bar_1m = {
+                "ts": datetime.datetime(2026, 9, 18, 9, 30, 0),
+                "open": 20010.0, "high": 20020.0, "low": 19950.0, "close": 20015.0, "volume": 10,
+            }
+            mon._place_simulated_2stage_order("LONG", 20000.0, 19980.0, 20040.0, signal_level=2, lots=2, tp2_price=20060.0)
+            self.assertIsNotNone(mon.pending_entry_order)
+
+            # 模擬 _analyze_and_print_state 若在換棒時檢查舊棒 low=19950：必須在新限價單成交前執行
+            def fake_analyze():
+                if mon.active_position is not None:
+                    mon._check_position_settlement(mon.history_1m[-1])
+
+            with patch.object(mon, "_analyze_and_print_state", side_effect=fake_analyze):
+                # 換棒第一筆 Tick 以 19999.0 觸發限價多單成交（高於 SL=19980）
+                mon._process_new_tick(19999.0, 5, datetime.datetime(2026, 9, 18, 9, 31, 0))
+
+            self.assertIsNone(mon.pending_entry_order)
+            self.assertIsNotNone(mon.active_position)
+            self.assertEqual(mon.active_position["entry_price"], 20000.0)
+
+    def test_limit_gap_fill_keeps_structural_sl_tp_and_gap_filter_uses_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mon = _make_shioaji_monitor(tmp, mode="mock", entry_mode="limit", sl_mode="two_stage", tp_mode="two_stage")
+            mon._place_simulated_2stage_order(
+                "LONG", 20000.0, 19970.0, 20060.0, signal_level=2, lots=2, sl2_price=19940.0, tp2_price=20090.0
+            )
+            # 模擬跳空以更優價 19950 成交：對齊 Backtester，結構 SL/SL2/TP1/TP2 維持原點位
+            ok = mon._activate_pending_entry_on_deal(19950.0, 2, "ord_gap")
+            self.assertTrue(ok)
+            self.assertEqual(mon.active_position["entry_price"], 19950.0)
+            self.assertEqual(mon.active_position["sl"], 19970.0)
+            self.assertEqual(mon.active_position["sl2"], 19940.0)
+            self.assertEqual(mon.active_position["tp1"], 20060.0)
+            self.assertEqual(mon.active_position["tp2"], 20090.0)
+
+            # 驗證跳空過濾讀取 config.MAX_GAP_FILTER_POINTS
+            mon_mkt = _make_shioaji_monitor(tmp, mode="mock", entry_mode="market")
+            with patch.object(_cfg, "MAX_GAP_FILTER_POINTS", 150.0):
+                mon_mkt._place_simulated_2stage_order("LONG", 20000.0, 19970.0, 20060.0, current_price=20200.0)
+                self.assertIsNone(mon_mkt.active_position)
+                mon_mkt._place_simulated_2stage_order("LONG", 20000.0, 19970.0, 20060.0, current_price=20100.0)
+                self.assertIsNotNone(mon_mkt.active_position)
+
+    def test_bar_close_cancels_pending_addon_limit_order_in_shioaji(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mon = _make_shioaji_monitor(
+                tmp, mode="shioaji", entry_mode="limit", sl_mode="single", tp_mode="single", add_on_mode=True
+            )
+            mon.api = MagicMock()
+            mon.contract = SimpleNamespace(code="MXFR1", name="小台近月")
+            mon.api.Order.return_value = MagicMock()
+            addon_trade = SimpleNamespace(order=SimpleNamespace(id="addon_lmt_1"))
+            close_trade = SimpleNamespace(order=SimpleNamespace(id="close_mkt_1"))
+            mon.api.place_order.return_value = close_trade
+
+            mon.active_position = {
+                "direction": "LONG", "entry_price": 22000.0, "real_entry_price": 22000.0,
+                "sl": 21980.0, "sl2": 21980.0, "tp1": 22040.0, "tp2": 22060.0,
+                "stage": 1, "lots": 2, "target_lots": 2, "entry_filled_lots": 2, "entry_fill_value": 44000.0,
+                "pending_addon": {"req_lots": 1, "filled_lots": 0, "base_lots": 2, "trade": addon_trade, "ordno": "addon_lmt_1"},
+                "_pre_addon_snapshot": {"lots": 2, "stage": 1},
+            }
+
+            # 收棒平倉 (is_tick=False) 觸及停損時，必須先撤銷在途加碼限價單並送出平倉單
+            mon._evaluate_price_exits(high=22000.0, low=21975.0, ref_dt=datetime.datetime(2026, 9, 18, 9, 40, 0), is_tick=False)
+            mon.api.cancel_order.assert_called_once_with(addon_trade)
+            self.assertNotIn("pending_addon", mon.active_position)
+            self.assertIn("pending_close", mon.active_position)
+
+            # 隨後加碼單的 Cancelled 回報抵達時，不得誤刪 active_position 或破壞 pending_close
+            mon._on_order_callback(
+                sj.OrderState.FuturesOrder,
+                {
+                    "order": {"id": "addon_lmt_1", "action": "Buy"},
+                    "status": {"status": "Cancelled"},
+                    "operation": {"op_type": "Cancel", "op_code": "00"},
+                },
+            )
+            self.assertIsNotNone(mon.active_position)
+            self.assertIn("pending_close", mon.active_position)
+            self.assertNotIn("addon_lmt_1", mon.active_position.get("_cancelled_addon_ordnos", set()))
+
 
 if __name__ == "__main__":
     unittest.main()

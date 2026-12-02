@@ -13,10 +13,10 @@ SHIOAJI_SIMULATION = os.getenv("SHIOAJI_SIMULATION", "true").lower() == "true"
 
 
 # --- 交易商品設定 ---
-# 台指期微台近月通常在 Shioaji 的合約代碼為 "MXF" 加上年月，如 "MXF202607"
-# 或者是 "MXFR1" 代表近一月連續月 (Mini-TAIEX / 微台，具體依 API 支援為準)
+# 台指期小台（Mini-TAIEX，期交所代號 MTX / Shioaji 代號 MXF，每點 50 NTD）近月合約代碼為 "MXF" 加上年月（如 "MXF202607"）
+# 或者是 "MXFR1" 代表小台近一月連續月；若要切換為微台（Micro-TAIEX，每點 10 NTD），合約代號為 "TMF" / "TMFR1"
 TARGET_SYMBOL = "MXF"
-CONTRACT_CODE = "MXFR1" # 預設使用微台近一月連續月
+CONTRACT_CODE = "MXFR1" # 預設使用小台 (MXF) 近一月連續月
 
 # --- SMC 策略參數設定 ---
 # 5M 大結構參數
@@ -28,7 +28,7 @@ VOLUME_MULT = 1.3         # 爆量判定倍數 (目前 K 棒成交量 / 均線�
 
 # --- 回測參數設定 ---
 INITIAL_CAPITAL = 1000000.0  # 初始資金：1,000,000 NTD
-FUTURES_POINT_VALUE = 50.0   # 台指期小台 MTX 每點價值：50 NTD（預設）
+FUTURES_POINT_VALUE = 50.0   # 台指期小台 (Shioaji: MXF / 期交所: MTX) 每點價值：50 NTD（預設）
 BIG_TX_POINT_VALUE = 200.0     # 大台 TX 每點價值
 MICRO_TX_POINT_VALUE = 10.0    # 微台 TMF 每點價值
 MAX_GAP_FILTER_POINTS = 300.0  # 極端跳空過濾點數門檻

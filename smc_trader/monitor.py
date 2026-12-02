@@ -34,6 +34,7 @@ from smc_trader.config import (
     ENTRY_WINDOW_START,
     INTRADAY_EXIT_END,
     INTRADAY_EXIT_START,
+    MAX_GAP_FILTER_POINTS,
     MAX_PENDING_BARS,
     MAX_POSITION_LOTS,
     MAX_SL_POINTS,
@@ -975,6 +976,13 @@ class LiveMonitor:
         entry_action = "Buy" if pos["direction"] == "LONG" else "Sell"
         close_action = "Sell" if pos["direction"] == "LONG" else "Buy"
 
+        # 2.5 若為平倉前已主動撤銷之加碼單的延遲取消回報，優先依 ord_id 精確比對並忽略，避免誤觸 pending_close 的 action is None 備援或初倉拒單流程
+        cancelled_addons = pos.get("_cancelled_addon_ordnos")
+        if ord_id and isinstance(cancelled_addons, set) and ord_id in cancelled_addons:
+            cancelled_addons.discard(ord_id)
+            logger.info(f"ℹ️ [已撤加碼單回報確認] 委託 {ord_id} 已取消 ({err_detail})")
+            return
+
         # 2. 若為平倉單拒單/取消：立即解除 pending_close（與對應 sl1_hit/pending_reverse_order）
         if "pending_close" in pos:
             close_info = pos["pending_close"]
@@ -1046,28 +1054,10 @@ class LiveMonitor:
         if ord_id:
             pos["entry_ordno"] = ord_id
 
-        # 限價單成交後以實際成交均價重算 SL / TP1 / TP2（維持既定點距邏輯）
+        # 限價單成交後對齊 Backtester._make_position：更新實際成交價，維持原結構計算之 SL / SL2 / TP1 / TP2 不隨跳空平移
         if self.entry_mode == "limit":
-            dist1 = abs(float(pending["entry_price"]) - float(pending["sl"]))
-            dist1 = max(self.min_sl_points, min(self.max_sl_points, dist1))
-            if pos["direction"] == "LONG":
-                pos["sl"] = fill_price - dist1
-                if self.sl_mode == "two_stage" and pending.get("sl2") is not None and not pd.isna(pending["sl2"]):
-                    dist2 = max(dist1, min(self.max_sl_points, abs(float(pending["entry_price"]) - float(pending["sl2"]))))
-                    pos["sl2"] = fill_price - dist2
-                else:
-                    pos["sl2"] = pos["sl"]
-                pos["tp1"] = fill_price + dist1 * self.tp1_rr
-                pos["tp2"] = fill_price + dist1 * self.default_rr
-            else:
-                pos["sl"] = fill_price + dist1
-                if self.sl_mode == "two_stage" and pending.get("sl2") is not None and not pd.isna(pending["sl2"]):
-                    dist2 = max(dist1, min(self.max_sl_points, abs(float(pending["sl2"]) - float(pending["entry_price"]))))
-                    pos["sl2"] = fill_price + dist2
-                else:
-                    pos["sl2"] = pos["sl"]
-                pos["tp1"] = fill_price - dist1 * self.tp1_rr
-                pos["tp2"] = fill_price - dist1 * self.default_rr
+            if not (self.sl_mode == "two_stage" and pending.get("sl2") is not None and not pd.isna(pending["sl2"])):
+                pos["sl2"] = pos["sl"]
             pos["entry_price"] = fill_price
 
         self.active_position = pos
@@ -1228,8 +1218,19 @@ class LiveMonitor:
 
             if stage_type == "SL1":
                 pos["pnl_stage1"] = pos.get("pnl_stage1", 0.0) + net_pnl
-                pos["remaining_lots"] = max(0, pos.get("lots", 2) - req_lots)
                 self._remove_closed_entry_basis(pos, entry_p, req_lots)
+                if self.mode == "shioaji":
+                    remaining = int(pos.get("entry_filled_lots", 0) or 0)
+                else:
+                    remaining = max(0, int(pos.get("remaining_lots", pos.get("lots", 2))) - req_lots)
+                pos["remaining_lots"] = remaining
+                if remaining <= 0:
+                    if "pending_new_order" in pos:
+                        new_ord = pos.pop("pending_new_order")
+                        self.active_position = None
+                        self._dispatch_queued_order(new_ord, "接力開倉")
+                    else:
+                        self.active_position = None
             else:
                 if "pending_new_order" in pos:
                     new_ord = pos.pop("pending_new_order")
@@ -1239,12 +1240,20 @@ class LiveMonitor:
                     self.active_position = None
 
         elif stage_type == "TP1":
-            pos["stage"] = 2
-            pos["sl"] = pos.get("real_entry_price", pos["entry_price"])
-            pos["sl2"] = pos["sl"]
             pos["pnl_stage1"] = pos.get("pnl_stage1", 0.0) + net_pnl
-            pos["remaining_lots"] = max(0, pos.get("lots", 2) - req_lots)
             self._remove_closed_entry_basis(pos, entry_p, req_lots)
+            if self.mode == "shioaji":
+                remaining = int(pos.get("entry_filled_lots", 0) or 0)
+            else:
+                remaining = max(0, int(pos.get("remaining_lots", pos.get("lots", 2))) - req_lots)
+            pos["remaining_lots"] = remaining
+            if remaining > 0:
+                pos["stage"] = 2
+                pos["sl"] = pos.get("real_entry_price", pos["entry_price"])
+                pos["sl2"] = pos["sl"]
+                status_line = f"🛡️ <b>風控狀態</b>：剩餘 {remaining} 口停損已移至保本\n"
+            else:
+                status_line = "🛡️ <b>風控狀態</b>：實有部位已全數平倉結算\n"
 
             msg = (
                 f"🎉 <b>[SMC 平倉戰報 - 部分停利]</b>\n"
@@ -1257,11 +1266,19 @@ class LiveMonitor:
                 f"<b>真實平倉價</b>：<code>{int(round(exit_price))}</code>\n"
                 f"<b>平倉部位</b>：{req_lots} 口 (落袋為安)\n"
                 f"<b>本次盈虧</b>：<code>{net_pnl:+,.0f} NTD</code>\n\n"
-                f"🛡️ <b>風控狀態</b>：剩餘 {pos['remaining_lots']} 口停損已移至保本\n"
+                f"{status_line}"
                 f"💰 <b>帳戶實時餘額</b>：<code>{balance_str}</code>"
             )
             logger.signal(f"平倉戰報 (TP1): {net_pnl:+,.0f} NTD")
             send_telegram_notification(msg, chat_id=TELEGRAM_SETTLEMENT_CHAT_ID)
+
+            if remaining <= 0:
+                if "pending_new_order" in pos:
+                    new_ord = pos.pop("pending_new_order")
+                    self.active_position = None
+                    self._dispatch_queued_order(new_ord, "接力開倉")
+                else:
+                    self.active_position = None
 
         elif stage_type in ("FINAL", "REVERSE"):
             tot_pnl = pos.get("pnl_stage1", 0.0) + net_pnl
@@ -1301,12 +1318,13 @@ class LiveMonitor:
     def _dispatch_queued_order(
         self, ord_info: Dict[str, Any], label: str, default_lots: int = 2, default_level: int = 1
     ) -> None:
-        """在送出接力或反手新倉前檢查最新價格與 300 點跳空保護。"""
+        """在送出接力或反手新倉前檢查最新價格與極端跳空保護。"""
+        gap_limit = float(getattr(_cfg, "MAX_GAP_FILTER_POINTS", MAX_GAP_FILTER_POINTS))
         latest_p = self._latest_price()
-        if latest_p is not None and abs(latest_p - ord_info["entry_price"]) > 300:
+        if latest_p is not None and abs(latest_p - ord_info["entry_price"]) > gap_limit:
             skip_msg = (
                 f"⏸️ [{label}跳空取消] 最新價 {latest_p:.1f} 距離進場價 {ord_info['entry_price']:.1f} "
-                f"超過 300 點，放棄本次{label}。"
+                f"超過 {gap_limit:.0f} 點，放棄本次{label}。"
             )
             logger.warning(skip_msg)
             send_telegram_notification(skip_msg, chat_id=TELEGRAM_SETTLEMENT_CHAT_ID)
@@ -1376,19 +1394,6 @@ class LiveMonitor:
                 )
                 return
 
-            # 模擬模式下的限價掛單撮合
-            if self.mode == "mock" and self.pending_entry_order is not None:
-                o = self.pending_entry_order
-                if (o["direction"] == "LONG" and price <= o["entry_price"]) or (
-                    o["direction"] == "SHORT" and price >= o["entry_price"]
-                ):
-                    fill_p = float(o["entry_price"])
-                    self._activate_pending_entry_on_deal(fill_p, int(o["lots"]), None)
-                    pos = self.active_position
-                    if pos is not None:
-                        self._send_open_report_if_needed(pos, fill_p)
-                    logger.info(f"✅ [Mock Limit] 限價單已觸發成交: {o['direction']} @ {fill_p}")
-
             if self.current_bar_1m is None:
                 self.current_bar_1m = {
                     "ts": bar_ts,
@@ -1399,6 +1404,7 @@ class LiveMonitor:
                     "volume": vol,
                 }
                 logger.info(f"⚡ [開始新 K 線] {bar_ts.strftime('%H:%M:%S')} | 成交價: {C_BOLD}{price}{C_RESET} | 量: {vol}")
+                self._match_mock_pending_entry(price)
                 if self.tick_exit_enabled:
                     self._check_tick_settlement(price, dt)
             else:
@@ -1420,6 +1426,7 @@ class LiveMonitor:
                         end="",
                         flush=True,
                     )
+                    self._match_mock_pending_entry(price)
                     if self.tick_exit_enabled:
                         self._check_tick_settlement(price, dt)
                 else:
@@ -1433,9 +1440,25 @@ class LiveMonitor:
                         "close": price,
                         "volume": vol,
                     }
+                    # 先完成舊 K 棒收盤分析與既有部位結算，再以新 K 棒首筆 Tick 撮合限價掛單，避免新開倉遭舊 K 棒誤觸平倉
                     self._analyze_and_print_state()
+                    self._match_mock_pending_entry(price)
                     if self.tick_exit_enabled:
                         self._check_tick_settlement(price, dt)
+
+    def _match_mock_pending_entry(self, price: float) -> None:
+        """模擬模式下的限價掛單撮合。"""
+        if self.mode == "mock" and self.pending_entry_order is not None:
+            o = self.pending_entry_order
+            if (o["direction"] == "LONG" and price <= o["entry_price"]) or (
+                o["direction"] == "SHORT" and price >= o["entry_price"]
+            ):
+                fill_p = float(o["entry_price"])
+                self._activate_pending_entry_on_deal(fill_p, int(o["lots"]), None)
+                pos = self.active_position
+                if pos is not None:
+                    self._send_open_report_if_needed(pos, fill_p)
+                logger.info(f"✅ [Mock Limit] 限價單已觸發成交: {o['direction']} @ {fill_p}")
 
     def _cancel_pending_entry_order(self, reason: str) -> None:
         """撤銷尚未成交之限價掛單（shioaji 模式下同步呼叫 api.cancel_order）。"""
@@ -1694,8 +1717,9 @@ class LiveMonitor:
                     is_closing = True
 
             if pos is None or is_closing:
-                if self.entry_mode == "market" and abs(price - entry_price) > 300:
-                    skip_msg = f"⏸️ [極端跳空過濾] 現價 {p_int} 距離委託價過遠（>300點），略過本次下單。"
+                gap_limit = float(getattr(_cfg, "MAX_GAP_FILTER_POINTS", MAX_GAP_FILTER_POINTS))
+                if self.entry_mode == "market" and abs(price - entry_price) > gap_limit:
+                    skip_msg = f"⏸️ [極端跳空過濾] 現價 {p_int} 距離委託價過遠（>{gap_limit:.0f}點），略過本次下單。"
                     logger.info(skip_msg)
                     send_telegram_notification(skip_msg, chat_id=TELEGRAM_SETTLEMENT_CHAT_ID)
                     return
@@ -1953,8 +1977,9 @@ class LiveMonitor:
         current_price: Optional[float] = None,
     ):
         """依 entry_mode 送出限價 (ROD+LMT) 或市價 (ROD+MKT) 委託，確保回呼抵達前不誤建幽靈部位。"""
-        if self.entry_mode == "market" and current_price is not None and abs(current_price - entry_price) > 300:
-            logger.warning(f"⏸️ [跳空過濾] 現價 {current_price:.1f} 與委託價 {entry_price:.1f} 差距 > 300 點，取消開倉。")
+        gap_limit = float(getattr(_cfg, "MAX_GAP_FILTER_POINTS", MAX_GAP_FILTER_POINTS))
+        if self.entry_mode == "market" and current_price is not None and abs(current_price - entry_price) > gap_limit:
+            logger.warning(f"⏸️ [跳空過濾] 現價 {current_price:.1f} 與委託價 {entry_price:.1f} 差距 > {gap_limit:.0f} 點，取消開倉。")
             return
 
         e_int = int(round(entry_price))
@@ -2169,6 +2194,19 @@ class LiveMonitor:
                     self.api.cancel_order(pos["entry_trade"])
                 except Exception:
                     pass
+            # 若仍有未成交之在途加碼單（例如 limit 模式下加碼限價單尚未成交即觸發收棒或價格平倉），先撤單避免平倉後變裸單
+            addon_info = pos.get("pending_addon")
+            if addon_info is not None:
+                if addon_info.get("trade") is not None and self.api is not None:
+                    try:
+                        self.api.cancel_order(addon_info["trade"])
+                        logger.info(f"🗑️ [平倉前撤銷在途加碼單] 已取消尚未成交的加碼委託 ({reason})")
+                    except Exception as e:
+                        logger.warning(f"撤銷在途加碼委託失敗 ({reason}): {e}")
+                if addon_info.get("ordno"):
+                    pos.setdefault("_cancelled_addon_ordnos", set()).add(addon_info["ordno"])
+                pos.pop("pending_addon", None)
+                pos.pop("_pre_addon_snapshot", None)
 
         if lots <= 0:
             return False
@@ -2261,11 +2299,14 @@ class LiveMonitor:
             if pos.get("pending_addon") is not None:
                 return True
 
+        filled_lots = int(pos.get("entry_filled_lots", 0) or 0)
+        use_filled = self.mode == "shioaji" and filled_lots > 0
+
         if self.isq_mode:
             bar_time = ref_dt.time() if hasattr(ref_dt, "time") else ref_dt
             bar_sec = bar_time.hour * 3600 + bar_time.minute * 60 + bar_time.second
             if self.isq_start_sec <= bar_sec <= self.isq_end_sec:
-                close_lots = int(pos.get("remaining_lots", pos.get("lots", 0)))
+                close_lots = filled_lots if use_filled else int(pos.get("remaining_lots", pos.get("lots", 0)))
                 if close_lots > 0:
                     self._send_close_order(
                         close_lots,
@@ -2274,7 +2315,8 @@ class LiveMonitor:
                     )
                 return True
 
-        total_lots = int(pos.get("lots", 2))
+        # Shioaji 實盤部分成交時以實得口數為基準，避免對僅成交 1 口的部位拆單造成殘留狀態
+        total_lots = filled_lots if use_filled else int(pos.get("lots", 2))
         is_long = pos["direction"] == "LONG"
 
         if pos["stage"] == 1:

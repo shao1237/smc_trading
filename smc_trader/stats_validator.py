@@ -234,7 +234,10 @@ class StatsValidator:
         if backtester_kwargs:
             base_bt_kw.update(backtester_kwargs)
 
-        tp1_grid = tp1_candidates if tp1_candidates is not None else [1.5, 2.0, 3.0]
+        if base_bt_kw.get('tp_mode') == 'single':
+            tp1_grid = [tp1_candidates[0]] if tp1_candidates else [base_bt_kw.get('tp1_rr', TP1_RR)]
+        else:
+            tp1_grid = tp1_candidates if tp1_candidates is not None else [1.5, 2.0, 3.0]
         rr_grid = rr_candidates if rr_candidates is not None else [2.5, 3.0, 3.5]
 
         is_profits: List[float] = []

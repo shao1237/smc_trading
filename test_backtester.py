@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -309,6 +310,33 @@ class BacktesterRegressionTests(unittest.TestCase):
                 "confirmed_sl_1m": [90.0] * size,
             }
         )
+
+    def test_walk_forward_single_tp_mode_deduplicates_tp1_grid(self):
+        ts = pd.date_range("2026-07-06 09:00:00", periods=120, freq="1min")
+        base = 20000.0 + np.sin(np.arange(120) / 6.0) * 30.0
+        df_1m = pd.DataFrame({
+            "ts": ts, "open": base, "high": base + 5.0, "low": base - 5.0, "close": base + 1.0, "volume": 500,
+        })
+        call_count = 0
+        orig_run = Backtester.run
+
+        def spy_run(bt_self, *args, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            return orig_run(bt_self, *args, **kwargs)
+
+        validator = StatsValidator()
+        with patch.object(Backtester, "run", spy_run):
+            res = validator.run_walk_forward(
+                df_1m,
+                num_folds=2,
+                backtester_kwargs={"tp_mode": "single"},
+                tp1_candidates=[1.5, 2.0, 3.0],
+                rr_candidates=[2.5, 3.0],
+            )
+        # single 模式下 tp1_grid 縮減為 1 個值：每個 fold 只需 1*2 (IS) + 1 (OOS) = 3 次，2 folds 共 6 次（而非 14 次）
+        self.assertEqual(len(res["folds"]), 2)
+        self.assertEqual(call_count, 6)
 
 
 if __name__ == "__main__":

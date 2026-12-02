@@ -349,31 +349,7 @@ class SMCDetector:
         df_1m.loc[df_1m['atr'].notna() & df_1m['atr_ma'].notna(), 'is_volatile'] = \
             df_1m['atr'] >= (df_1m['atr_ma'] * self.atr_mult)
 
-        # 4. 檢測 1M 結構信號與指標
-        df_1m['sweep_low'] = False   # 買方流動性掠奪
-        df_1m['sweep_high'] = False  # 賣方流動性掠奪
-        df_1m['mss_bullish'] = False  # 結構向上轉換 (CHoCH)
-        df_1m['mss_bearish'] = False  # 結構向下轉換 (CHoCH)
-        
-        # 為了儲存 OB 與 FVG 區間
-        df_1m['bullish_ob_low'] = np.nan
-        df_1m['bullish_ob_high'] = np.nan
-        df_1m['bearish_ob_low'] = np.nan
-        df_1m['bearish_ob_high'] = np.nan
-
-        df_1m['bullish_fvg_low'] = np.nan
-        df_1m['bullish_fvg_high'] = np.nan
-        df_1m['bearish_fvg_low'] = np.nan
-        df_1m['bearish_fvg_high'] = np.nan
-        
-        df_1m['cisd_bullish'] = False  # 價格交付向上改變
-        df_1m['cisd_bearish'] = False  # 價格交付向下改變
-
-        # 先計算 1M 在時間 t 時已確認的 Swing High/Low
-        df_1m['confirmed_sh_1m'] = np.nan
-        df_1m['confirmed_sl_1m'] = np.nan
-        df_1m['leg_high_1m'] = np.nan
-        df_1m['leg_low_1m'] = np.nan
+        # 4. 檢測 1M 結構信號與指標（由下方預配置 NumPy 陣列統一寫回 df_1m，避免重複配置欄位）
         
         last_sh_1m = np.nan
         last_sl_1m = np.nan
